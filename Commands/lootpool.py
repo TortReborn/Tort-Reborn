@@ -43,12 +43,13 @@ class LootPool(commands.Cog):
         self.client = client
 
     RAID_DISPLAY_ORDER = ["TNA", "TCC", "NOL", "NOTG", "WTP"]
-    LOOTRUN_REGION_ORDER = ["SICamp1", "CorkusCamp1", "SKYCamp1", "MHCamp1", "SCotlCamp1", "EFrumaCamp1", "WFrumaCamp1"]
+    LOOTRUN_REGION_ORDER = ["SICamp1", "CorkusCamp1", "SKYCamp1", "MHCamp1", "NCotlCamp1", "SCotlCamp1", "EFrumaCamp1", "WFrumaCamp1"]
     LOOTRUN_REGION_META: dict[str, tuple] = {
         "SICamp1":    ("Silent Expanse Expedition",            (85, 227, 64, 255),  (33, 33, 33, 255)),
         "CorkusCamp1":("The Corkus Traversal",                 (237, 202, 59, 255), (107, 77, 22, 255)),
         "SKYCamp1":   ("Sky Islands Exploration",              (88, 214, 252, 255), (31, 55, 108, 255)),
         "MHCamp1":    ("Molten Heights Hike",                  (189, 30, 30, 255),  (99, 11, 11, 255)),
+        "NCotlCamp1": ("Canyon of the Lost Excursion (North)", (235, 140, 52, 255), (115, 60, 21, 255)),
         "SCotlCamp1": ("Canyon of the Lost Excursion (South)", (52, 64, 235, 255),  (21, 27, 115, 255)),
         "EFrumaCamp1":("Fruma Foray (East)",                   (220, 130, 220, 255),(80, 30, 80, 255)),
         "WFrumaCamp1":("Fruma Foray (West)",                   (130, 220, 220, 255),(30, 80, 80, 255)),
@@ -306,23 +307,71 @@ class LootPool(commands.Cog):
         resp.raise_for_status()
         return resp.json()
 
-    def _fetch_ward_map(self) -> dict[str, list[str]]:
-        try:
-            resp = timed_get(
-                f"{self.OFFICIAL_API_BASE_URL}/v3/map/loot-pools",
-                timeout=self.FETCH_TIMEOUT,
-            )
-            resp.raise_for_status()
-            ward_map: dict[str, list[str]] = {}
-            for pool in resp.json():
-                internal_name = pool.get("internalName", "")
-                wards = [r["name"] for r in pool.get("rewards", []) if r.get("type") == "WARD"]
-                if internal_name and wards:
-                    ward_map[internal_name] = wards
-            return ward_map
-        except Exception as e:
-            log(ERROR, f"Failed to fetch ward map from official API: {e}", context="lootpool")
-            return {}
+    def _fetch_official_pools(self) -> list:
+        resp = timed_get(
+            f"{self.OFFICIAL_API_BASE_URL}/v3/map/loot-pools",
+            timeout=self.FETCH_TIMEOUT,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    # The official API names lootrun-only items in internal caps ("CORKIAN INSULATOR").
+    OFFICIAL_LOOTRUN_EXTRAS = {
+        "CORKIAN INSULATOR": "Corkian Insulator",
+        "CORKIAN SIMULATOR": "Corkian Simulator",
+    }
+
+    def _extract_official_lootruns(self, pools: list) -> dict:
+        """Build the lootrun dict (same shape as the Wynnventory extractor) from the official pools.
+
+        Wynncraft publishes the current week's pool itself, so this is the source of truth for
+        which mythics, shiny and wards are in each camp. It carries no shiny tracker stat.
+        """
+        loot: dict = {}
+        for pool in self._as_list(pools):
+            if not isinstance(pool, dict) or pool.get("type") != "CAMP":
+                continue
+            internal_name = pool.get("internalName")
+            if not internal_name:
+                continue
+
+            shiny_item: str | None = None
+            mythic_items: list[str] = []
+            extras: list[str] = []
+            wards: list[str] = []
+            for reward in self._as_list(pool.get("rewards")):
+                if not isinstance(reward, dict) or not reward.get("name"):
+                    continue
+                name = reward["name"]
+                # amount > 1 means that many separate slots in the in-game pool
+                amount = max(reward.get("amount") if isinstance(reward.get("amount"), int) else 1, 1)
+                if reward.get("type") == "WARD":
+                    wards.extend([name] * amount)
+                elif reward.get("tier") == "MYTHIC":
+                    if reward.get("shiny"):
+                        shiny_item = shiny_item or name
+                    elif name not in mythic_items:
+                        mythic_items.append(name)
+                elif name in self.OFFICIAL_LOOTRUN_EXTRAS:
+                    extras.extend([self.OFFICIAL_LOOTRUN_EXTRAS[name]] * amount)
+
+            loot[internal_name] = {
+                "Mythic": sorted(mythic_items) + extras,
+                "Shiny": {"Item": shiny_item, "Tracker": ""} if shiny_item else {},
+                "Wards": wards,
+            }
+        return loot
+
+    def _apply_wynnventory_trackers(self, loot: dict, wynnventory_loot: dict) -> None:
+        """Copy shiny tracker stats from Wynnventory, only where its shiny matches the official one."""
+        for region_key, region_data in loot.items():
+            shiny = self._as_mapping(region_data.get("Shiny"))
+            if not shiny.get("Item"):
+                continue
+            wv_shiny = self._as_mapping(self._as_mapping(wynnventory_loot.get(region_key)).get("Shiny"))
+            tracker = self._as_mapping(wv_shiny.get("Trackers")).get(shiny["Item"])
+            if tracker:
+                shiny["Tracker"] = tracker
 
     def _next_daily_reset(self, hour: int) -> datetime:
         now = datetime.now(timezone.utc)
@@ -372,8 +421,7 @@ class LootPool(commands.Cog):
             region_key = self.WYNNVENTORY_REGION_MAP.get(region_name, region_name)
 
             mythic_items: list[str] = []
-            shiny_item: str | None = None
-            shiny_tracker: str = ""
+            shiny_trackers: dict[str, str] = {}
 
             for group_data in self._as_list(entry.get("region_items")):
                 if not isinstance(group_data, dict):
@@ -382,19 +430,24 @@ class LootPool(commands.Cog):
                 items = self._as_list(group_data.get("loot_items"))
                 if group == "Mythic":
                     mythic_items = [item["name"] for item in items if isinstance(item, dict) and "name" in item]
-                elif group == "Shiny" and items:
-                    first = items[0] if isinstance(items[0], dict) else {}
-                    shiny_item = first.get("name")
-                    shiny_stat = first.get("shinyStat")
-                    if isinstance(shiny_stat, dict):
-                        stat_type = shiny_stat.get("statType")
-                        display_name = stat_type.get("displayName", "") if isinstance(stat_type, dict) else ""
-                        if display_name:
-                            shiny_tracker = display_name
+                elif group == "Shiny":
+                    # Around a reset Wynnventory can list last week's shiny next to this week's,
+                    # so keep every shiny's tracker and let the caller pick the right one.
+                    for item in items:
+                        if not isinstance(item, dict) or not item.get("name"):
+                            continue
+                        shiny_stat = self._as_mapping(item.get("shinyStat"))
+                        stat_type = self._as_mapping(shiny_stat.get("statType"))
+                        shiny_trackers.setdefault(item["name"], stat_type.get("displayName", ""))
 
+            shiny_item = next(iter(shiny_trackers), None)
             loot[region_key] = {
                 "Mythic": mythic_items,
-                "Shiny": {"Item": shiny_item, "Tracker": shiny_tracker} if shiny_item else {},
+                "Shiny": {
+                    "Item": shiny_item,
+                    "Tracker": shiny_trackers[shiny_item],
+                    "Trackers": shiny_trackers,
+                } if shiny_item else {},
             }
 
         return loot
@@ -980,41 +1033,40 @@ class LootPool(commands.Cog):
     async def lootruns(self, ctx: discord.ApplicationContext):
         await ctx.defer()
 
-        lootpool_raw, ward_map = await asyncio.gather(
+        official_raw, lootpool_raw = await asyncio.gather(
+            asyncio.to_thread(self._fetch_official_pools),
             asyncio.to_thread(self._fetch_lootpool_data),
-            asyncio.to_thread(self._fetch_ward_map),
             return_exceptions=True,
         )
 
+        if isinstance(official_raw, Exception):
+            log(ERROR, f"Failed to fetch official loot pools: {official_raw}", context="lootpool")
         if isinstance(lootpool_raw, Exception):
-            log(ERROR, f"Failed to fetch loot run data: {lootpool_raw}", context="lootpool")
-            embed = discord.Embed(
-                title=":no_entry: Error",
-                description="Failed to fetch loot run data. Please try again later.",
-                color=0xe33232
-            )
-            await ctx.followup.send(embed=embed)
-            return
+            log(ERROR, f"Failed to fetch Wynnventory loot run data: {lootpool_raw}", context="lootpool")
+            lootpool_raw = []
+        else:
+            self._cache_data('lootpoolData', lootpool_raw if isinstance(lootpool_raw, dict) else {"data": lootpool_raw})
 
-        self._cache_data('lootpoolData', lootpool_raw if isinstance(lootpool_raw, dict) else {"data": lootpool_raw})
-        ward_map = ward_map if isinstance(ward_map, dict) else {}
-
-        last_reset = self._last_reset(self.LOOT_RESET_WEEKDAY, self.LOOT_RESET_HOUR_UTC)
-        loot_entries = lootpool_raw if isinstance(lootpool_raw, list) else []
-        is_stale = not loot_entries
-        for entry in loot_entries:
-            try:
-                if parsedate_to_datetime(entry.get("timestamp", "")) < last_reset:
+        wynnventory_loot = self._extract_wynnventory_lootruns(lootpool_raw)
+        loot = {} if isinstance(official_raw, Exception) else self._extract_official_lootruns(official_raw)
+        is_stale = False
+        if loot:
+            self._apply_wynnventory_trackers(loot, wynnventory_loot)
+        else:
+            # Official API down: fall back to Wynnventory alone, which can lag or mix weeks.
+            loot = wynnventory_loot
+            last_reset = self._last_reset(self.LOOT_RESET_WEEKDAY, self.LOOT_RESET_HOUR_UTC)
+            loot_entries = lootpool_raw if isinstance(lootpool_raw, list) else []
+            is_stale = not loot_entries
+            for entry in loot_entries:
+                try:
+                    if parsedate_to_datetime(entry.get("timestamp", "")) < last_reset:
+                        is_stale = True
+                        break
+                except Exception:
                     is_stale = True
                     break
-            except Exception:
-                is_stale = True
-                break
 
-        loot = self._extract_wynnventory_lootruns(lootpool_raw)
-        for internal_name, wards in ward_map.items():
-            if internal_name in loot:
-                loot[internal_name]["Wards"] = wards
         if not loot:
             embed = discord.Embed(
                 title=":no_entry: Error",
