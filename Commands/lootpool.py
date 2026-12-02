@@ -511,17 +511,28 @@ class LootPool(commands.Cog):
             cls._font_cache[size] = ImageFont.truetype("images/profile/game.ttf", size)
         return cls._font_cache[size]
 
+    def _stack_items(self, items: list) -> list[tuple[str, int]]:
+        """Collapse repeated items into (name, count), keeping first-seen order."""
+        counts: dict[str, int] = {}
+        for item in items:
+            if isinstance(item, str) and item:
+                counts[item] = counts.get(item, 0) + 1
+        return list(counts.items())
+
+    def _region_slots(self, region_data: dict) -> tuple[str | None, list[tuple[str, int]]]:
+        """The shiny stays its own slot so it never merges with a regular copy of the same mythic."""
+        shiny_item = self._as_mapping(region_data.get("Shiny")).get("Item")
+        shiny_item = shiny_item if isinstance(shiny_item, str) and shiny_item else None
+        stacked = self._stack_items(self._as_list(region_data.get("Mythic")) + self._as_list(region_data.get("Wards")))
+        return shiny_item, ([(shiny_item, 1)] if shiny_item else []) + stacked
+
     def _build_lootrun_image(self, loot: dict, is_stale: bool = False) -> BytesIO:
         region_order = self._ordered_keys(loot, self.LOOTRUN_REGION_ORDER)
         region_widths = []
         longest = 0
         for region in region_order:
-            region_data = self._as_mapping(loot.get(region))
-            mythics_in_region = self._as_list(region_data.get("Mythic"))
-            shiny_data = self._as_mapping(region_data.get("Shiny"))
-            wards_in_region = self._as_list(region_data.get("Wards"))
-            length = len(mythics_in_region) + (1 if shiny_data.get("Item") else 0) + len(wards_in_region)
-            length = max(length, 1)
+            _, slots = self._region_slots(self._as_mapping(loot.get(region)))
+            length = max(len(slots), 1)
             region_widths.append(156 * length)
             longest = max(longest, length)
 
@@ -536,6 +547,7 @@ class LootPool(commands.Cog):
         item_font = self._get_font(20)
         tracker_font = self._get_font(18)
         title_font = self._get_font(40)
+        stack_font = self._get_font(34)
 
         count = 0
         for region_name in region_order:
@@ -551,11 +563,8 @@ class LootPool(commands.Cog):
             draw.rectangle(xy=(x1 + 8, y1 + 8, x2 - 8, y2 - 8), fill=(0, 0, 0, 200))
 
             shiny_data = self._as_mapping(region_data.get('Shiny'))
-            shiny_item = shiny_data.get('Item')
-            mythic_items = self._as_list(region_data.get('Mythic'))
-            ward_items = self._as_list(region_data.get('Wards', []))
-            items = ([shiny_item] if isinstance(shiny_item, str) and shiny_item else []) + mythic_items + ward_items
-            for i, item in enumerate(items):
+            shiny_item, slots = self._region_slots(region_data)
+            for i, (item, stack) in enumerate(slots):
                 item_img = self._load_local_lootpool_icon(item, (100, 100))
                 if item_img is None:
                     log(ERROR, f"Missing local icon for lootpool item: {item!r} (region={region_name})", context="lootpool")
@@ -567,6 +576,17 @@ class LootPool(commands.Cog):
                 lr_lp.paste(item_img, (x, y), item_img)
                 if item == shiny_item and i < 1:
                     lr_lp.paste(shiny, (x, y), shiny)
+                if stack > 1:
+                    # Minecraft-style stack count in the icon's bottom-right corner
+                    draw.text(
+                        (x + 104, y + 104),
+                        str(stack),
+                        font=stack_font,
+                        fill=(255, 255, 255, 255),
+                        stroke_width=3,
+                        stroke_fill=(20, 20, 20, 255),
+                        anchor="rd",
+                    )
 
                 name_text = wrap_text(item, item_font, 156, draw)
                 text_w, text_h = get_multiline_text_size(name_text, item_font)
