@@ -14,6 +14,8 @@ from Helpers.discord_colors import (
 )
 from Helpers.variables import TAQ_GUILD_ID
 
+CHUNK_TIMEOUT_SECONDS = 60
+
 
 class SyncDiscordColors(commands.Cog):
     def __init__(self, client):
@@ -61,12 +63,8 @@ class SyncDiscordColors(commands.Cog):
 
     async def _sync_members(self, guild):
         # A partial cache reads uncached members as gone and wipes their colours.
-        if not guild.chunked:
-            try:
-                await guild.chunk()
-            except Exception as e:
-                log(ERROR, f"Failed to chunk guild members: {e}", context="sync_discord_colors")
-                return
+        if not guild.chunked and not await self._chunk(guild):
+            return
 
         try:
             stored = await asyncio.to_thread(stored_colors)
@@ -92,6 +90,18 @@ class SyncDiscordColors(commands.Cog):
 
         log(INFO, f"Updated colours for {written}/{len(stored)} guild members",
             context="sync_discord_colors")
+
+    async def _chunk(self, guild) -> bool:
+        try:
+            await asyncio.wait_for(guild.chunk(), timeout=CHUNK_TIMEOUT_SECONDS)
+            return True
+        except asyncio.TimeoutError:
+            self.client._connection._chunk_requests.pop(guild.id, None)
+            log(WARN, f"Guild member chunk timed out after {CHUNK_TIMEOUT_SECONDS}s",
+                context="sync_discord_colors")
+        except Exception as e:
+            log(ERROR, f"Failed to chunk guild members: {e}", context="sync_discord_colors")
+        return False
 
     @sync_discord_colors.before_loop
     async def before_sync(self):
