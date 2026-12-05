@@ -1422,3 +1422,51 @@ CREATE TABLE IF NOT EXISTS bot_panel_revisions (
 
 CREATE INDEX IF NOT EXISTS idx_bot_panel_revisions_pending
     ON bot_panel_revisions (created_at) WHERE status IN ('pending', 'publishing');
+
+CREATE TABLE IF NOT EXISTS guild_member_events (
+  id BIGSERIAL PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('join', 'leave', 'kick', 'departure', 'rank')),
+  uuid UUID NOT NULL,
+  ign VARCHAR(64) NOT NULL,
+  actor VARCHAR(64),
+  old_rank VARCHAR(16),
+  new_rank VARCHAR(16),
+  observed_at TIMESTAMPTZ NOT NULL,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source TEXT NOT NULL CHECK (source IN ('verge', 'api_poll')),
+  revision INT NOT NULL DEFAULT 1,
+  announced_revision INT NOT NULL DEFAULT 0,
+  guild_message_id BIGINT,
+  log_message_id BIGINT,
+  delivery_until TIMESTAMPTZ,
+  actions_processed BOOLEAN NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS guild_member_events_pending ON guild_member_events (id)
+  WHERE announced_revision < revision OR NOT actions_processed;
+CREATE INDEX IF NOT EXISTS guild_member_events_member ON guild_member_events (uuid, id DESC);
+
+CREATE TABLE IF NOT EXISTS guild_member_reports (
+  id UUID PRIMARY KEY,
+  reporter UUID NOT NULL,
+  event_id BIGINT NOT NULL REFERENCES guild_member_events(id),
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS guild_roster_overrides (
+  uuid UUID PRIMARY KEY,
+  ign VARCHAR(64) NOT NULL,
+  present BOOLEAN NOT NULL,
+  in_game_rank VARCHAR(16),
+  joined_at TIMESTAMPTZ,
+  event_id BIGINT NOT NULL REFERENCES guild_member_events(id),
+  checked_at TIMESTAMPTZ,
+  matching_polls INT NOT NULL DEFAULT 0
+);
+
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_schema='public' AND table_name='guild_roster' AND column_name='verified_in_game_rank') THEN
+    ALTER TABLE guild_roster ADD COLUMN verified_in_game_rank VARCHAR(16);
+    UPDATE guild_roster SET verified_in_game_rank=in_game_rank;
+  END IF;
+END $$;

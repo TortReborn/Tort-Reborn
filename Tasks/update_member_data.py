@@ -26,7 +26,6 @@ from Helpers.database import get_current_guild_data_with_db, write_hourly_activi
 from Helpers.embed_updater import update_web_poll_embed
 from Helpers.functions import getPlayerDatav3, getPlayerUUID, determine_starting_rank, create_progress_bar, addLine, round_corners
 from Helpers import roster as roster_db
-from Helpers.leave_prompts import post_leave_prompts
 from Helpers.links import LinkConflictError
 from Helpers.member_roles import registration_role_names
 from Helpers.registration import record_registration
@@ -485,13 +484,13 @@ def _write_current_snapshot_sync(contrib_map, rank_map, pf_map, online_map, guil
         if pf and isinstance(pf, dict):
             # Fresh data available — use it
             username  = pf.get('username') or pf.get('name') or gm.get('name')
-            last_join = pf.get('lastJoin', prev.get('lastJoin', "2020-03-22T11:11:17.810000Z"))
+            last_join = pf.get('lastJoin', prev.get('lastJoin'))
             playtime  = pf.get('playtime')
             wars      = pf.get('globalData', {}).get('wars')
         else:
             # Fetch failed — carry forward previous values, fall back to guild API data
             username  = gm.get('name') or prev.get('name')
-            last_join = prev.get('lastJoin', "2020-03-22T11:11:17.810000Z")
+            last_join = prev.get('lastJoin')
             playtime  = prev.get('playtime')
             wars      = prev.get('wars')
 
@@ -790,6 +789,10 @@ class UpdateMemberData(commands.Cog):
         # fetch guild over HTTP off the event loop
         guild = await asyncio.to_thread(Guild, "The Aquarium", "WYNN_LOOP_TOKEN")
 
+        if len(guild.all_members) != guild.members.get('total') or not guild.members.get('owner'):
+            log(WARN, "Incomplete guild roster; keeping the last snapshot", context="update_member_data")
+            return
+
         # 1 Pull latest guild contributions
         contrib_map = {member['uuid']: member.get('contributed', 0) for member in guild.all_members}
 
@@ -812,71 +815,14 @@ class UpdateMemberData(commands.Cog):
                 log(INFO, f"PRUNE xp_only_validated {info['name']}", context="update_member_data")
                 self.xp_only_validated.pop(uid)
 
-        # 3: Member join/leave
-        prev_map = self.previous_members
+        try:
+            guild.all_members = await asyncio.to_thread(self._sync_roster_table, guild.all_members, now)
+        except Exception as error:
+            log(ERROR, f"Roster sync failed: {type(error).__name__}", context="update_member_data")
+            return
         curr_map = {m['uuid']: {'name': m['name'], 'rank': m.get('rank')} for m in guild.all_members}
-        joined, left = set(curr_map) - set(prev_map), set(prev_map) - set(curr_map)
-        if (joined or left) and not (self.cold_start and not self.member_list_exists):
-            ch = self.client.get_channel(LOG_CHANNEL)
-            guild_log_ch = self.client.get_channel(GUILD_LOG)
-            def add_chunked(embed, title, items):
-                chunk = ''
-                for ign in items:
-                    safe = discord.utils.escape_markdown(ign)
-                    piece = f"**{safe}**" if not chunk else f", **{safe}**"
-                    if len(chunk)+len(piece)>1024:
-                        embed.add_field(name=title, value=chunk, inline=False)
-                        chunk=f"**{safe}**"; title+=' cont.'
-                    else:
-                        chunk+=piece
-                if chunk: embed.add_field(name=title, value=chunk, inline=False)
-            if joined:
-                ej = discord.Embed(title='Guild Members Joined', timestamp=now, color=0x00FF00)
-                add_chunked(ej, 'Joined', [curr_map[u]['name'] for u in joined])
-                if ch:
-                    await ch.send(embed=ej)
-                if guild_log_ch:
-                    await guild_log_ch.send(embed=ej)
-                # Auto-register members who have pending accepted applications
-                for uuid in joined:
-                    try:
-                        await self._auto_register_joined_member(uuid, curr_map[uuid]['name'])
-                    except Exception as e:
-                        log(ERROR, f"Error for {uuid}: {e}", context="auto_register")
-            if left:
-                el = discord.Embed(title='Guild Members Left', timestamp=now, color=0xFF0000)
-                add_chunked(el, 'Left', [prev_map[u]['name'] for u in left])
-                if ch:
-                    await ch.send(embed=el)
-                # The guild log gets one message per leaver with the reset /
-                # honorific buttons (TAQ-76); large batches fall back to the list.
-                if guild_log_ch:
-                    try:
-                        await post_leave_prompts(
-                            self.client, guild_log_ch,
-                            [(u, prev_map[u]['name'], prev_map[u].get('rank')) for u in left],
-                            fallback_embed=el, now=now,
-                        )
-                    except Exception as e:
-                        log(ERROR, f"Leave prompts failed: {e}", context="guild_log")
-                        await guild_log_ch.send(embed=el)
-                # Void any pending recruit credit for members who left before Piranha
-                for uuid in left:
-                    try:
-                        from Helpers.recruiting import void_pending_recruit
-                        ign = prev_map[uuid]['name']
-                        await asyncio.to_thread(void_pending_recruit, ign, uuid)
-                    except Exception as e:
-                        log(ERROR, f"Recruit credit void for {uuid}: {e}", context="guild_log")
         self.previous_members = curr_map
         self._save_to_cache("memberList", curr_map)
-
-        # 3a: guild_roster / membership_stints are the membership record for
-        # the bot and the website; keep them in step with the API every cycle.
-        try:
-            await asyncio.to_thread(self._sync_roster_table, guild.all_members, now)
-        except Exception as e:
-            log(ERROR, f"Roster sync error: {e}", context="update_member_data")
 
         # 3b: Sync renames. The guild API name is authoritative; discord_links.ign
         # is only ever written at link time and otherwise goes stale forever,
@@ -909,18 +855,6 @@ class UpdateMemberData(commands.Cog):
                         log(ERROR, f"Sweep registration error for {ul_ign}: {e}", context="auto_register_sweep")
         except Exception as e:
             log(ERROR, f"Unlinked member sweep error: {e}", context="auto_register_sweep")
-
-        # 4: Rank changes
-        role_changes = [(u, curr_map[u]['name'], prev_map[u]['rank'], curr_map[u]['rank'])
-                        for u in curr_map if u in prev_map and prev_map[u].get('rank')!=curr_map[u]['rank']]
-        if role_changes and not (self.cold_start and not self.member_list_exists):
-            ch = self.client.get_channel(LOG_CHANNEL)
-            guild_log_ch = self.client.get_channel(GUILD_LOG)
-            for er in _build_rank_change_embeds(role_changes, now):
-                if ch:
-                    await ch.send(embed=er)
-                if guild_log_ch:
-                    await guild_log_ch.send(embed=er)
 
         # 5: Update presence
         await self.client.change_presence(activity=discord.CustomActivity(name=f"{guild.online} members online"))
@@ -1227,11 +1161,19 @@ class UpdateMemberData(commands.Cog):
         db = DB()
         try:
             db.connect()
+            from Helpers.guild_member_events import snapshot_members, queue_snapshot_changes, confirm_api_ranks
+            api_members = members
+            members = snapshot_members(db.cursor, members, now)
+            db.cursor.execute("SELECT uuid::text,ign,in_game_rank FROM guild_roster")
+            previous = {roster_db.uuid_key(u): {'uuid': u, 'name': n, 'rank': r} for u, n, r in db.cursor.fetchall()}
+            if previous:
+                queue_snapshot_changes(db.cursor, previous, members, now)
             joined, left = roster_db.sync_roster(db.cursor, members, now)
+            confirm_api_ranks(db.cursor, api_members)
             db.connection.commit()
             if joined or left:
                 log(INFO, f"Roster sync: +{len(joined)} -{len(left)}", context="update_member_data")
-            return joined, left
+            return members
         finally:
             db.close()
 
