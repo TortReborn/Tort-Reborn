@@ -1,19 +1,3 @@
-"""Per-leaver guild-log messages with reset / honorific buttons (TAQ-76).
-
-When the in-game diff sees a member leave (or get kicked -- the API cannot
-tell), the guild log gets one message per leaver instead of the old batched
-list, each with three buttons:
-
-    [ Reset roles ] [ Reset + Honored Fish ] [ Reset + Retired Chief ]
-
-The view is persistent and stateless, like RecruitPaidView: fixed custom_ids,
-target resolved from ``member_leave_prompts`` by the message id. That table
-is also the audit of who pressed what. The buttons re-check the member's
-Discord state on press, so they stay right when the website queue removed
-them first, or when they have already left Discord (in which case a grant is
-still recorded -- the ticket's central case).
-"""
-
 import asyncio
 
 import discord
@@ -22,6 +6,7 @@ from Helpers import honorifics as hon
 from Helpers import roster
 from Helpers.database import DB
 from Helpers.guild_accounts import guild_account_uuids, uuid_key
+from Helpers.guild_member_events import event_embed_text
 from Helpers.member_removal import check_reset_permission, record_grant_only, remove_member
 from Helpers.member_roles import EX_MEMBER_ROLE, removal_role_names, resolve_roles
 from Helpers.variables import ERROR_CHANNEL_ID, discord_ranks
@@ -116,23 +101,28 @@ def describe_discord_state(member, discord_id):
     return f'<@{discord_id}> (linked)'
 
 
-async def post_leave_prompts(client, channel, leavers, *, fallback_embed, now=None):
-    """leavers: iterable of (uuid, ign, in_game_rank). Posts one prompt each,
-    or the batched embed when there are too many."""
+async def post_leave_prompts(client, channel, leavers, *, fallback_embed, now=None, event=None):
     leavers = list(leavers)
     if not leavers or len(leavers) > MAX_PROMPTS_PER_CYCLE:
-        await channel.send(embed=fallback_embed)
-        return []
+        message = await channel.send(embed=fallback_embed)
+        return [message.id]
 
     guild = channel.guild
     guild_accounts = await asyncio.to_thread(_with_db, guild_account_uuids)
     posted = []
     for uuid, ign, _in_game_rank in leavers:
         if uuid_key(uuid) in guild_accounts:
-            # Guild-owned storage account (TAQ-88): nothing to reset, nobody to honour.
             embed = discord.Embed(title='Guild Account Left', timestamp=now, color=0xFF0000,
-                                  description=f"**{discord.utils.escape_markdown(ign)}** — guild-owned account, no Discord roles to reset")
-            await channel.send(embed=embed)
+                                  description=f"**{discord.utils.escape_markdown(ign)}**")
+            if event:
+                title, detail, actor = event_embed_text(event)
+                embed.title = title.replace('Guild Member', 'Guild Account')
+                if actor:
+                    embed.add_field(name='By', value=discord.utils.escape_markdown(actor))
+                if detail:
+                    embed.add_field(name='Details', value=detail, inline=False)
+            message = await channel.send(embed=embed)
+            posted.append(message.id)
             continue
         discord_id, last_rank, hf, rc = await asyncio.to_thread(_with_db, _load_leaver_context, uuid)
         member = None
@@ -144,6 +134,14 @@ async def post_leave_prompts(client, channel, leavers, *, fallback_embed, now=No
                 except discord.HTTPException:
                     member = None
         embed = build_leave_embed(ign, last_rank, describe_discord_state(member, discord_id), (hf, rc), now)
+        if event:
+            title, detail, actor = event_embed_text(event)
+            embed.title = title
+            if detail:
+                embed.add_field(name='Details', value=detail, inline=False)
+            if actor:
+                embed.add_field(name='By', value=discord.utils.escape_markdown(actor), inline=True)
+            embed.set_footer(text='Observed in game' if event['source'] == 'verge' else 'Roster update')
         view = LeavePromptView() if discord_id is not None else None
         message = await channel.send(embed=embed, view=view)
         await asyncio.to_thread(_with_db, _insert_prompt, message.id, uuid, ign, discord_id, last_rank)

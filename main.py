@@ -351,6 +351,7 @@ extensions = [
 
     # Tasks
     'Tasks.update_member_data',
+    'Tasks.guild_member_events',
     'Tasks.check_apps',
     'Tasks.territory_tracker',
     'Tasks.vanity_roles',
