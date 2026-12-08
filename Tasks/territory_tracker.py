@@ -5,6 +5,7 @@ import json
 import asyncio
 import os
 import random
+import time
 from typing import Dict, List
 
 import aiohttp
@@ -13,6 +14,7 @@ from discord.ext import tasks, commands
 from Helpers.mentions import role_ping
 from Helpers.logger import log, INFO, ERROR
 from Helpers.database import DB
+from Helpers.war_log import confirm_captures, sweep_pending
 from Helpers.variables import (
     SPEARHEAD_ROLE_ID,
     TERRITORY_TRACKER_CHANNEL_ID,
@@ -23,6 +25,7 @@ from Helpers.variables import (
 
 _TERRITORY_EXTERNALS_CACHE = None
 DEBUG_HQ_CONGRATS = False
+WAR_SWEEP_SECONDS = 60
 
 # ---------- HTTP (aiohttp single session + retries) ----------
 
@@ -327,6 +330,8 @@ def _mega_claim_suppressed(data: Dict):
 
 
 class TerritoryTracker(commands.Cog):
+    last_war_sweep = 0.0
+
     def __init__(self, client):
         self.client = client
         self.territory_tracker.start()
@@ -510,6 +515,11 @@ class TerritoryTracker(commands.Cog):
             # Persist exchanges to territory_exchanges table
             if all_owner_changes:
                 await asyncio.to_thread(save_territory_exchanges, all_owner_changes)
+                await asyncio.to_thread(confirm_captures, all_owner_changes, old_data)
+
+            if time.monotonic() - self.last_war_sweep >= WAR_SWEEP_SECONDS:
+                self.last_war_sweep = time.monotonic()
+                await asyncio.to_thread(sweep_pending, new_data)
 
             # Check for HQ captures and send congratulations
             hq_territories = get_all_hq_territories()
