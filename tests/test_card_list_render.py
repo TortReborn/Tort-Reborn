@@ -81,7 +81,8 @@ def test_a_page_draws_max_limited_and_plain_rows():
     page = cardlist.render_page(stacks, 0, "Ken's tank",
                                 [("4/569", "Cards"), ("6", "copies")])
     assert page.size == (cardlist.WIDTH,
-                         cardlist.HEAD_H + 4 * cardlist.ROW_H + cardlist.FOOT_H)
+                         cardlist.HEAD_H + 4 * cardlist.ROW_H
+                         + cardlist.BARE_FOOT_H)   # one page: no page number
     assert len(page.getcolors(maxcolors=200000)) > 50, "the page is not blank"
 
 
@@ -93,3 +94,16 @@ def test_alt_text_names_every_row():
     alt = cardlist.alt_text(stacks, 0, "Ken's tank")
     assert "Limited Kenji ×1" in alt
     assert "Mythic Anni 4★ ×1" in alt
+
+
+def test_only_a_list_with_more_pages_numbers_them():
+    from Helpers import card_panels as panels
+    cols = [panels.Col("CARD", 100)]
+    one = panels.render_table("T", [], cols, [["a"]] * 3, 0, per_page=10)
+    two = panels.render_table("T", [], cols, [["a"]] * 13, 0, per_page=10)
+    noted = panels.render_table("T", [], cols, [["a"]] * 3, 0, note="+2 more",
+                                per_page=10)
+    rows = lambda n: cardlist.HEAD_H + n * panels.ROW_H
+    assert one.height == rows(3) + cardlist.BARE_FOOT_H
+    assert two.height == rows(10) + cardlist.FOOT_H
+    assert noted.height == rows(3) + cardlist.FOOT_H   # a note keeps its strip

@@ -127,11 +127,11 @@ def _notice(text: str) -> discord.Embed:
 async def _send_table(ctx, stem: str, title: str, stats: list,
                       cols: list, rows: list, *, note: str | None = None,
                       content: str = "", per_page: int = panels.ROWS_PER_PAGE,
-                      ephemeral: bool = False):
+                      ephemeral: bool = False, name_title: bool = False):
     """Send a drawn table, paged lazily when it runs past one page."""
     def render(index):
         return panels.table_file(stem, title, stats, cols, rows, index, note,
-                                 per_page=per_page)
+                                 per_page=per_page, name_title=name_title)
 
     total = panels.page_count(rows, per_page)
     if total == 1:
@@ -2162,7 +2162,7 @@ class Cards(commands.Cog):
         png = await asyncio.to_thread(
             lambda: panels.to_png(panels.render_table(
                 title, stats, SET_COLS, rows, 0, None,
-                per_page=max(1, len(rows)))))
+                per_page=max(1, len(rows)), name_title=not mine)))
         content = f"{done}/{len(progress)} sets complete" + (
             f", +{earned} Rating" if earned else "")
         alt = panels.table_alt(title, stats, SET_COLS, rows, 0,
@@ -2221,7 +2221,8 @@ class Cards(commands.Cog):
         note = None
         if tier < cardlib.MAX_TANK:
             nxt = cardlib.TANK_TIERS[tier + 1]
-            note = f"Next: {nxt['name']} for {nxt['cost']:,} Pearls"
+            note = panels.upgrade_note(nxt["name"], wallet["pearls"],
+                                       nxt["cost"])
 
         standings = await asyncio.to_thread(cardlib.db_standings,
                                             cardlib.STANDINGS_TTL)
@@ -2230,12 +2231,13 @@ class Cards(commands.Cog):
         subtitle = f"Rank: #{place}" if place else "Rank: Unranked"
 
         name = await _name(ctx, ctx.author)
+        wish_rows = _wish_rows(wishes)
         image = await asyncio.to_thread(
             panels.render_profile,
             f"{name}'s tank",
             subtitle, tiles,
-            f"Wishes ({len(wishes)}/{spec['wishes']})", _wish_rows(wishes),
-            spec["wishes"], note, card_theme.look(tier))
+            f"Wishes ({len(wishes)}/{spec['wishes']})", wish_rows,
+            note, card_theme.look(tier))
         png = await asyncio.to_thread(panels.to_png, image)
         content = (f"{cards_value} cards"
                    + (f", {limited} {ctext.LIMITED}" if limited else "")
@@ -2244,7 +2246,9 @@ class Cards(commands.Cog):
             f"{name}'s tank, {spec['name']} (Tier {tier}), "
             f"{subtitle}",
             [(v, label) for label, v in tiles],
-            [panels.wish_alt("Wishes", [], _wish_rows(wishes), spec["wishes"])])
+            [panels.wish_alt(f"Wishes ({len(wishes)}/{spec['wishes']})", [],
+                             wish_rows, 0),
+             "".join(t for t, _ in note) if note else ""])
         await ctx.followup.send(content=content,
                                 file=panels.as_file(png, "profile", alt))
 
@@ -2717,7 +2721,7 @@ class Cards(commands.Cog):
             note=f"+{more} more" if more > 0 else None,
             content=f"{card['name']}: {ctext.count(len(owners), 'owner')}, "
                     f"{total} in circulation",
-            per_page=OWNERS_SHOWN)
+            per_page=OWNERS_SHOWN, name_title=True)
 
     @card.command(name="list", description="View all cards")
     async def card_list(
@@ -2760,8 +2764,7 @@ class Cards(commands.Cog):
                     status = "Retired"
                 elif e["minted"]:
                     status = f"Held by {names[e['owner']]}"
-                else:
-                    status = "Unminted"
+                # An unminted card has no holder; the blank says so.
             row_tier = cardlist.display_tier(e)
             rows.append([row_tier, (e["name"], panels.tier_color(row_tier)),
                          e["slug"] in owned, (status, panels.DIM)])

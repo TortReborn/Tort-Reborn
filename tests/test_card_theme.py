@@ -88,7 +88,7 @@ def _bands(height: int, tier: int):
                   (base.ACCENT,)),
         "stats": ((20, 56, base.WIDTH - 20, 96), (base.ACCENT, base.WHITE)),
         "footer": ((20, height - 60, base.WIDTH - 20, height - 20),
-                   (panels.DIM, base.ACCENT)),
+                   (panels.DIM, base.ACCENT, base.WHITE)),
     }
 
 
@@ -112,7 +112,7 @@ def test_text_on_open_water_stays_readable_at_every_depth(tier):
 def test_the_tier_badge_has_readable_white_text_and_clears_the_stat_line(tier):
     assert base.contrast("#ffffff", card_theme.badge_color(tier)) >= AA
     badge = card_theme.tier_badge(tier)
-    assert card_theme.BADGE_TOP + badge.height <= 60   # the stat line starts at 62
+    assert card_theme.BADGE_TOP + badge.height <= 62   # stat values start at 66
     assert card_theme.badge_room(tier) < base.WIDTH // 2
 
 
@@ -153,8 +153,9 @@ def test_the_depth_meter_fits_its_widest_label():
     from Helpers.player_canvas import PlayerCanvas
     font = PlayerCanvas._font(base.FONT_NAME, panels.METER_FONT)
     widest = max(font.getlength(d) for d in panels.DEPTHS.values())
-    label_x = 16 + panels.METER_BAR_W + 12
-    assert label_x + widest <= panels.METER_W - 8
+    assert panels.LABEL_X + widest <= panels.METER_W - 8
+    # The pointer left of the vial stays inside the meter's border.
+    assert panels.VIAL_X - 11 >= card_theme.EDGE_WIDTH
     assert set(panels.DEPTHS) == set(card_theme.THEMES)
 
 
@@ -163,6 +164,45 @@ def test_a_themed_profile_draws_the_meter_beside_narrower_tiles(tier):
     look = card_theme.look(tier)
     assert panels.tile_width(look) < panels.tile_width(card_theme.PLAIN)
     tiles = [(f"T{i}", "1") for i in range(10)]
-    img = panels.render_profile("Tank", "Rank: 1", tiles, "Wishes", [], 3,
+    img = panels.render_profile("Tank", "Rank: 1", tiles, "Wishes", [],
                                 "Next", look)
     assert img.width == base.WIDTH
+
+
+def test_the_profile_draws_only_the_wishes_made():
+    tiles = [(f"T{i}", "1") for i in range(10)]
+    wish = ["mythic", ("Orphion", base.tier_text_color("mythic"))]
+    look = card_theme.look(3)
+    none = panels.render_profile("Tank", "Rank: 1", tiles, "Wishes", [], None, look)
+    one = panels.render_profile("Tank", "Rank: 1", tiles, "Wishes", [wish], None, look)
+    two = panels.render_profile("Tank", "Rank: 1", tiles, "Wishes", [wish] * 2,
+                                None, look)
+    # No section without wishes; one row of cells holds one wish or two.
+    assert none.height < one.height == two.height
+
+
+@pytest.mark.parametrize("tier", [t for t in TIERS if card_theme.THEMES[t]["bubbles"]])
+def test_bubbles_spread_evenly_clear_of_text_and_never_move(tier):
+    w, h, bands = 960, 860, [(0, 80), (480, 514), (796, 860)]
+    count = card_theme.THEMES[tier]["bubbles"]
+    spots = card_theme.bubble_spots(w, h, count, bands, start=tier * 5)
+    assert len(spots) == count
+    assert spots == card_theme.bubble_spots(w, h, count, bands, start=tier * 5)
+    for x, y, r in spots:
+        assert all(not (top - r < y < bottom + r) for top, bottom in bands)
+    # Even, not clumped: no two bubbles closer than a fraction of the spacing
+    # a perfect grid would give.
+    spacing = (w * h / count) ** .5
+    for i, (x, y, _) in enumerate(spots):
+        for x2, y2, _ in spots[i + 1:]:
+            assert ((x - x2) ** 2 + (y - y2) ** 2) ** .5 > spacing / 4
+
+
+def test_the_upgrade_note_names_the_tier_in_yellow_and_caps_the_pearls():
+    runs = panels.upgrade_note("Deep Sea", 30000, 22000)
+    assert "".join(t for t, _ in runs) == \
+        "Upgrade to Deep Sea: 22,000/22,000 Pearls gathered"
+    assert ("Deep Sea", base.ACCENT) in runs
+    assert ("22,000/22,000", base.ACCENT) in runs          # ready: yellow
+    short = panels.upgrade_note("Deep Sea", 21999, 22000)
+    assert ("21,999/22,000", base.WHITE) in short

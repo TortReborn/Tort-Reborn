@@ -10,6 +10,7 @@ Readability comes first, and tests/test_card_theme.py checks it:
      card_list_render.TEXT_SURFACE, which every text colour passes AA on.
   2. Bubbles and specks never touch a text band (header, labels, footer), and
      the smooth sand glow fades out well before one, so no edge shows.
+     Bubbles are spread evenly over the water, not scattered at random.
   3. The water inside a text band stays dark enough for the text drawn there.
 """
 
@@ -24,15 +25,15 @@ from Helpers.functions import round_corners, vertical_gradient
 # frame, water top/bottom, text surface tint, bubbles, glowing specks, sand
 THEMES = {
     1: dict(frame="#2fd3c6", top="#0f5560", bottom="#0a3641", surface="#08292f",
-            bubbles=12, specks=0, sand=True),
+            bubbles=16, specks=0, sand=True),
     2: dict(frame="#1fb594", top="#0d4a5a", bottom="#072f40", surface="#092a37",
-            bubbles=9, specks=0, sand=False),
+            bubbles=12, specks=0, sand=False),
     3: dict(frame="#2a9df4", top="#0d3a66", bottom="#062440", surface="#0a2440",
-            bubbles=6, specks=0, sand=False),
+            bubbles=8, specks=0, sand=False),
     4: dict(frame="#3474eb", top="#0e1e3f", bottom="#05101f", surface="#122952",
-            bubbles=3, specks=0, sand=False),
+            bubbles=5, specks=0, sand=False),
     5: dict(frame="#2848b8", top="#0a1633", bottom="#040a18", surface="#101e4b",
-            bubbles=2, specks=10, sand=False),
+            bubbles=3, specks=10, sand=False),
     6: dict(frame="#3d2fa3", top="#0b0d24", bottom="#030411", surface="#1f1853",
             bubbles=0, specks=22, sand=False),
     7: dict(frame="#6a2c9c", top="#0d0718", bottom="#020104", surface="#241036",
@@ -72,18 +73,22 @@ class Look:
     def themed(self) -> bool:
         return self.tier is not None
 
-    def panel(self, height: int, keep_out=(), table_from: int | None = None):
+    def panel(self, height: int, keep_out=(), table_from: int | None = None,
+              table_to: int | None = None):
         """The background. keep_out lists the (top, bottom) text bands to keep
         decoration off; table_from lays one surface under a whole table so an
-        unstriped row is never on open water."""
+        unstriped row is never on open water, down to table_to (by default,
+        the top of a full footer)."""
         if not self.themed:
             return base._panel(height)
-        key = (self.tier, height, tuple(keep_out), table_from)
+        if table_to is None:
+            table_to = height - base.FOOT_H + 2
+        key = (self.tier, height, tuple(keep_out), table_from, table_to)
         if key not in _CACHE:
             if len(_CACHE) >= _CACHE_MAX:
                 _CACHE.pop(next(iter(_CACHE)))
             _CACHE[key] = _draw_panel(self.tier, height, tuple(keep_out),
-                                      table_from)
+                                      table_from, table_to)
         card = _CACHE[key].copy()
         return card, ImageDraw.Draw(card)
 
@@ -134,7 +139,7 @@ def look(tier: int | None) -> Look:
 # ── drawing ───────────────────────────────────────────────────────────────────
 
 # The tier badge sits level with the title, clear of the stat line under it.
-BADGE_TOP = 24
+BADGE_TOP = 28
 BADGE_RIGHT = base.WIDTH - 46
 BADGE_MAX_W = 360
 _BADGES: dict[int, Image.Image] = {}
@@ -212,7 +217,7 @@ def _masked(layer: Image.Image, mask: Image.Image) -> Image.Image:
 
 def _water(tier: int, w: int, h: int, offset: int, keep_out) -> Image.Image:
     t = THEMES[tier]
-    # Seeded by tier and size, so a screen looks the same every time.
+    # Specks are seeded by tier and size, so a screen looks the same every time.
     rnd = random.Random(tier * 7919 + h)
     water = vertical_gradient(w, h, t["top"], t["bottom"]).convert("RGBA")
     bands = list(keep_out) + [(h + 2 * offset - FOOTER_BAND, h + 2 * offset)]
@@ -228,11 +233,9 @@ def _water(tier: int, w: int, h: int, offset: int, keep_out) -> Image.Image:
 
     deco = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(deco)
-    for _ in range(t["bubbles"]):
-        r = rnd.randint(3, 9)
-        x, y = rnd.randint(10, w - 10), rnd.randint(20, h - 20)
-        d.ellipse([x - r, y - r, x + r, y + r], outline=(220, 255, 255, 70),
-                  width=2)
+    water_bands = [(top - offset, bottom - offset) for top, bottom in bands]
+    for x, y, r in bubble_spots(w, h, t["bubbles"], water_bands, start=tier * 5):
+        d.ellipse([x - r, y - r, x + r, y + r], outline=BUBBLE_OUTLINE, width=2)
     if t["specks"]:
         specks = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         ds = ImageDraw.Draw(specks)
@@ -246,7 +249,34 @@ def _water(tier: int, w: int, h: int, offset: int, keep_out) -> Image.Image:
     return Image.alpha_composite(water, _masked(deco, tight))
 
 
-def _draw_panel(tier: int, height: int, keep_out, table_from) -> Image.Image:
+BUBBLE_OUTLINE = (220, 255, 255, 70)
+BUBBLE_SIZES = (8, 5, 9, 4, 7, 3, 6)  # cycled, so neighbours differ in size
+BUBBLE_CLEAR = 8     # px kept between a bubble and a text band
+# The R2 sequence: each point lands in the largest gap the earlier ones left,
+# so bubbles spread evenly over the water without clumping or forming a grid.
+_R2 = 1.32471795724474602596
+
+
+def bubble_spots(w: int, h: int, count: int, bands, start: int = 0):
+    """(x, y, r) for count bubbles spread evenly over a w x h water area,
+    skipping any that would touch a (top, bottom) text band. The same size
+    and bands always give the same bubbles."""
+    a1, a2 = 1 / _R2, 1 / _R2 ** 2
+    spots, n = [], start
+    while len(spots) < count and n < start + count * 20:
+        r = BUBBLE_SIZES[len(spots) % len(BUBBLE_SIZES)]
+        x = 10 + r + ((.5 + a1 * n) % 1) * (w - 20 - 2 * r)
+        y = 20 + r + ((.5 + a2 * n) % 1) * (h - 40 - 2 * r)
+        n += 1
+        if any(top - r - BUBBLE_CLEAR < y < bottom + r + BUBBLE_CLEAR
+               for top, bottom in bands):
+            continue
+        spots.append((round(x), round(y), r))
+    return spots
+
+
+def _draw_panel(tier: int, height: int, keep_out, table_from,
+                table_to) -> Image.Image:
     card = vertical_gradient(base.WIDTH, height, THEMES[tier]["frame"])
     card = round_corners(card, radius=20)
     water = _water(tier, base.WIDTH - 40, height - 40, 20, keep_out)
@@ -254,7 +284,7 @@ def _draw_panel(tier: int, height: int, keep_out, table_from) -> Image.Image:
     if table_from is not None:
         sheet = Image.new("RGBA", card.size, (0, 0, 0, 0))
         ImageDraw.Draw(sheet).rounded_rectangle(
-            [26, table_from - 4, base.WIDTH - 26, height - base.FOOT_H + 2], 8,
+            [26, table_from - 4, base.WIDTH - 26, table_to], 8,
             fill=surface_fill(tier), outline=edge_fill(tier), width=EDGE_WIDTH)
         card = Image.alpha_composite(card, sheet)
     return card

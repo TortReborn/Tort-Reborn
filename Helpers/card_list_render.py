@@ -22,6 +22,9 @@ ROW_H = 40
 ROWS_PER_PAGE = 20
 HEAD_H = 128
 FOOT_H = 50
+# A footer with nothing in it (one page, no note) shrinks so the margin under
+# the last row matches the sides.
+BARE_FOOT_H = 28
 
 BADGE_X = 38
 NAME_X = 200
@@ -227,6 +230,35 @@ def _draw_row(sheet: Image.Image, draw: ImageDraw.ImageDraw, stack: Stack,
 STAT_GAP = 18
 
 
+# A "Label: value" line pairs the two faces: the label in 5x5 (yellow), the
+# value in the game font (white), sized together and sharing one baseline.
+LABEL_VALUE_SIZES = ((20, 22), (18, 20), (16, 18))
+STAT_BASELINE = 84
+
+
+def label_line(draw: ImageDraw.ImageDraw, pairs: list[tuple[str, str]], x: int,
+               baseline: int, right: int, gap: int = STAT_GAP):
+    """Draw (label, value) pairs; an empty label draws the value alone. A long
+    line steps both faces down together rather than running past right."""
+    def parts(label_size, value_size):
+        lf = PlayerCanvas._font(FONT_LABEL, label_size)
+        vf = PlayerCanvas._font(FONT_NAME, value_size)
+        out = []
+        for label, value in pairs:
+            if label:
+                out.append((f"{label}: ", ACCENT, lf, 0))
+            out.append((value, WHITE, vf, gap))
+        return out
+    for sizes in LABEL_VALUE_SIZES:
+        runs = parts(*sizes)
+        width = sum(draw.textlength(t, font=f) + g for t, _, f, g in runs) - gap
+        if x + width <= right:
+            break
+    for text, color, font, g in runs:
+        draw.text((x, baseline), text, font=font, fill=color, anchor="ls")
+        x += draw.textlength(text, font=font) + g
+
+
 def _runs(draw: ImageDraw.ImageDraw, runs: list[tuple[str, str, int]], x: int,
           y: int, font):
     for text, color, gap in runs:
@@ -238,24 +270,40 @@ COLUMNS = [(BADGE_X, "RARITY", "la"), (NAME_X, "CARD", "la"),
            (STARS_CENTER, "STARS", "ma"), (COPIES_CENTER, "COPIES", "ma")]
 
 
+# Both kinds of title are centred on the tier badge (card_theme.BADGE_TOP,
+# 32px tall), 12px below the panel's inner edge.
+TITLE_BASELINE = 56
+TITLE_NAME_SIZE = 30
+
+
+def draw_title(draw: ImageDraw.ImageDraw, title: str, x: int, right: int,
+               name: bool = False):
+    """The screen's title, shrinking rather than running past right (the
+    tier badge). A title that names something (a player's tank, a card) is
+    a value, so it takes the game font as written; a generic one ("Top
+    tanks") is a header, in 5x5 capitals."""
+    if name:
+        font = PlayerCanvas._fit_font(title, draw, FONT_NAME, TITLE_NAME_SIZE,
+                                      right - x, min_size=22)
+        draw.text((x, TITLE_BASELINE), title, font=font, fill=ACCENT,
+                  anchor="ls")
+        return
+    font = PlayerCanvas._fit_font(title.upper(), draw, FONT_LABEL, 28,
+                                  right - x, min_size=20)
+    # 5x5's capitals sit on the same centre line as the game font's.
+    draw.text((x, TITLE_BASELINE - 5), title.upper(), font=font, fill=ACCENT,
+              anchor="ls")
+
+
 def _draw_head(sheet: Image.Image, draw: ImageDraw.ImageDraw, title: str,
-               stats: list[tuple[str, str]], columns=None, reserve: int = 0):
+               stats: list[tuple[str, str]], columns=None, reserve: int = 0,
+               name_title: bool = False):
     # A long name shrinks the title rather than running into the tier badge.
     # The badge stays level with the title, so the stat line has the full width.
-    title_font = PlayerCanvas._fit_font(title.upper(), draw, FONT_LABEL, 28,
-                                        WIDTH - 76 - reserve, min_size=20)
-    draw.text((38, 26), title.upper(), font=title_font, fill=ACCENT)
+    draw_title(draw, title, 38, WIDTH - 38 - reserve, name=name_title)
 
-    runs = []
-    for value, label in stats:
-        runs += [(f"{label}: ", ACCENT, 0), (value, WHITE, STAT_GAP)]
-    # A long stat line steps the font down rather than running off the panel.
-    for size in (20, 18, 16):
-        font = PlayerCanvas._font(FONT_LABEL, size)
-        width = sum(draw.textlength(t, font=font) + g for t, _, g in runs)
-        if 38 + width - STAT_GAP <= WIDTH - 38:
-            break
-    _runs(draw, runs, 38, 62, font)
+    label_line(draw, [(label, value) for value, label in stats], 38,
+               STAT_BASELINE, WIDTH - 38)
 
     for x, label, anchor in (COLUMNS if columns is None else columns):
         draw.text((x, 100), label, font=PlayerCanvas._font(FONT_LABEL, 20),
@@ -265,15 +313,20 @@ def _draw_head(sheet: Image.Image, draw: ImageDraw.ImageDraw, title: str,
 FRAME_W = 20   # the panel's coloured border
 
 
-def footer_text(draw: ImageDraw.ImageDraw, text: str, x: int, top: int,
-                height: int, fill, right: bool = False):
+def footer_text(draw: ImageDraw.ImageDraw, text, x: int, top: int,
+                height: int, fill, right: bool = False, font=None):
     """Footer text centred on its ink between the content above (top) and the
-    panel's border, so it sits in the middle of the strip, not on the edge."""
-    font = PlayerCanvas._font(FONT_LABEL, 20)
-    box = draw.textbbox((0, 0), text, font=font)
+    panel's border, so it sits in the middle of the strip, not on the edge.
+    text is a string in fill, or a list of (text, colour) runs read left to
+    right. font defaults to the label face."""
+    font = font or PlayerCanvas._font(FONT_LABEL, 20)
+    runs = [(text, fill)] if isinstance(text, str) else text
+    whole = "".join(t for t, _ in runs)
+    box = draw.textbbox((0, 0), whole, font=font)
     middle = (top + height - FRAME_W) / 2
     y = round(middle - (box[1] + box[3]) / 2)
-    draw.text((x - box[2] if right else x, y), text, font=font, fill=fill)
+    _runs(draw, [(t, c, 0) for t, c in runs], x - box[2] if right else x, y,
+          font)
 
 
 def render_page(stacks: list[Stack], index: int, title: str,
@@ -282,23 +335,26 @@ def render_page(stacks: list[Stack], index: int, title: str,
     chunk = stacks[index * ROWS_PER_PAGE:(index + 1) * ROWS_PER_PAGE]
     total = page_count(stacks)
     rows = ROWS_PER_PAGE if total > 1 else max(1, len(chunk))
-    height = HEAD_H + rows * ROW_H + FOOT_H
+    height = HEAD_H + rows * ROW_H + (FOOT_H if total > 1 else BARE_FOOT_H)
     if look is None:
         sheet, draw = _panel(height)
         stripe, reserve = ROW_FILL, 0
     else:
         sheet, draw = look.panel(height, keep_out=[(0, HEAD_H)],
-                                 table_from=HEAD_H if look.themed else None)
+                                 table_from=HEAD_H if look.themed else None,
+                                 table_to=HEAD_H + rows * ROW_H + 2)
         stripe, reserve = look.stripe, look.gauge_room
-    _draw_head(sheet, draw, title, stats, reserve=reserve)
+    # A tank list's title is always a player's tank.
+    _draw_head(sheet, draw, title, stats, reserve=reserve, name_title=True)
 
     for i, stack in enumerate(chunk):
         _draw_row(sheet, draw, stack, HEAD_H + i * ROW_H, striped=i % 2 == 0,
                   stripe=stripe)
 
-    page = f"Page {index + 1}" if total == 1 else f"Page {index + 1} of {total}"
-    footer_text(draw, page, WIDTH - 38, HEAD_H + rows * ROW_H, height, ACCENT,
-                right=True)
+    # One page has nothing to page through, so it carries no page number.
+    if total > 1:
+        footer_text(draw, f"Page {index + 1} of {total}", WIDTH - 38,
+                    HEAD_H + rows * ROW_H, height, ACCENT, right=True)
     if look is not None:
         look.finish(sheet)
     return sheet

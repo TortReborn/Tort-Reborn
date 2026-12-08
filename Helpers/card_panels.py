@@ -122,10 +122,26 @@ def _bar(sheet, x, y, owned: int, total: int, width: int):
     sheet.paste(layer, (x, top), layer)
 
 
-def _check(draw, x, y):
+# The TAq server's :checkmark: emoji (128px). Its pixels are not on a clean
+# grid, so it is trimmed and smoothly scaled to fit inside a row.
+CHECK_PATH = "images/emoji/checkmark.png"
+CHECK_H = 30
+_CHECK: list = []
+
+
+def check_icon() -> Image.Image:
+    if not _CHECK:
+        icon = Image.open(CHECK_PATH).convert("RGBA")
+        icon = icon.crop(icon.getbbox())
+        width = round(icon.width * CHECK_H / icon.height)
+        _CHECK.append(icon.resize((width, CHECK_H), Image.LANCZOS))
+    return _CHECK[0]
+
+
+def _check(sheet, x, y):
+    icon = check_icon()
     mid = y + (ROW_H - 2) // 2 - 2
-    draw.line([(x - 9, mid), (x - 3, mid + 6), (x + 9, mid - 7)],
-              fill=DONE, width=4, joint="curve")
+    sheet.alpha_composite(icon, (x - icon.width // 2, mid - icon.height // 2))
 
 
 def _stars(sheet, draw, x, y, star: int, max_stars: int):
@@ -155,30 +171,52 @@ def _draw_cells(sheet, draw, cols: list[Col], cells: list, y: int):
         elif col.kind == "bar":
             _bar(sheet, col.x, y, *value, col.width)
         elif col.kind == "check":
-            _check(draw, col.x, y)
+            _check(sheet, col.x, y)
         elif col.kind == "stars":
             _stars(sheet, draw, col.x, y, *value)
         else:
             _text(draw, col.x, y, value, col)
 
 
-def _footer(draw, height: int, top: int, left: str | None, right: str | None):
-    """top is where the content above the footer ends."""
+NOTE_SIZE = 22
+
+
+def _footer(draw, height: int, top: int, left: str | None, right: str | None,
+            sentence: bool = False):
+    """top is where the content above the footer ends. sentence draws the left
+    text in white in the game face, for a line read as a sentence rather than
+    a label."""
     if left:
-        base.footer_text(draw, left, LEFT, top, height, DIM)
+        font = _font(NOTE_SIZE) if sentence else None
+        base.footer_text(draw, left, LEFT, top, height,
+                         WHITE if sentence else DIM, font=font)
+
+
+def upgrade_note(tier_name: str, pearls: int, cost: int) -> list:
+    """'Upgrade to <tier>: x/y Pearls gathered', the tier name in yellow.
+    Pearls past the cost are not counted, so a ready tank reads y/y, and
+    then the count turns yellow too: the upgrade can be bought."""
+    ready = pearls >= cost
+    return [("Upgrade to ", WHITE), (tier_name, ACCENT), (": ", WHITE),
+            (f"{min(pearls, cost):,}/{cost:,}", ACCENT if ready else WHITE),
+            (" Pearls gathered", WHITE)]
     if right:
         base.footer_text(draw, right, RIGHT, top, height, ACCENT, right=True)
 
 
 def render_table(title: str, stats: list[tuple[str, str]], cols: list[Col],
                  rows: list[list], index: int = 0, note: str | None = None,
-                 per_page: int = ROWS_PER_PAGE) -> Image.Image:
+                 per_page: int = ROWS_PER_PAGE,
+                 name_title: bool = False) -> Image.Image:
     chunk = rows[index * per_page:(index + 1) * per_page]
     total = page_count(rows, per_page)
     shown = per_page if total > 1 else max(1, len(chunk))
-    height = base.HEAD_H + shown * ROW_H + base.FOOT_H
+    bare = total == 1 and not note
+    height = base.HEAD_H + shown * ROW_H + (base.BARE_FOOT_H if bare
+                                             else base.FOOT_H)
     sheet, draw = base._panel(height)
-    base._draw_head(sheet, draw, title, stats, columns=[])
+    base._draw_head(sheet, draw, title, stats, columns=[],
+                    name_title=name_title)
 
     label = _font(20, label=True)
     for col in cols:
@@ -193,8 +231,9 @@ def render_table(title: str, stats: list[tuple[str, str]], cols: list[Col],
             base._row_stripe(sheet, y)
         _draw_cells(sheet, draw, cols, cells, y)
 
-    page = f"Page {index + 1}" if total == 1 else f"Page {index + 1} of {total}"
-    _footer(draw, height, base.HEAD_H + shown * ROW_H, note, page)
+    page = f"Page {index + 1} of {total}" if total > 1 else None
+    _footer(draw, height, base.HEAD_H + shown * ROW_H, note, page,
+            sentence=True)
     return sheet
 
 
@@ -226,10 +265,22 @@ def _tile(sheet, draw, x, y, label: str, value: str, fill=TILE_FILL,
 # A column beside the profile's stat tiles: a bar blending through every
 # tier's colour, each depth labelled, the tank's own marked in yellow with a
 # line and a pointer, so it reads by shape as well as colour.
-METER_W = 120             # fits the widest label, "6,000 M", at METER_FONT
+METER_W = 126             # fits the vial and the widest label, "6,000 M"
 METER_GAP = 14
 METER_FONT = 17
-METER_BAR_W = 12
+# The scale is a sealed glass vial holding every depth's colour, with
+# bubbles inside and a shine down the glass.
+VIAL_X = 14               # from the meter's left edge
+VIAL_W = 24               # glass included
+VIAL_WALL = 2
+VIAL_GLASS = (205, 240, 255, 165)
+VIAL_SHINE = (255, 255, 255, 120)
+VIAL_BUBBLE = (235, 255, 255, 215)
+VIAL_BUBBLE_FILL = (255, 255, 255, 45)
+# (across, down, radius): shares of the liquid, set by hand to zigzag.
+VIAL_BUBBLES = ((.68, .06, 2), (.45, .15, 3), (.72, .27, 2), (.5, .4, 4),
+                (.7, .55, 2), (.48, .68, 3), (.7, .8, 2), (.52, .92, 3))
+LABEL_X = VIAL_X + VIAL_W + 12
 DEPTHS = {1: "10 M", 2: "50 M", 3: "200 M", 4: "1,000 M", 5: "2,000 M",
           6: "4,000 M", 7: "6,000 M"}
 
@@ -257,35 +308,58 @@ def _draw_meter(sheet, top: int, bottom: int, look):
     sheet.alpha_composite(layer)
 
     tiers = sorted(card_theme.THEMES)
-    bar_x0 = left + 16
-    bar_x1 = bar_x0 + METER_BAR_W
-    first, last = top + 22, bottom - 20
+    x0, x1 = left + VIAL_X, left + VIAL_X + VIAL_W
+    y0, y1 = top + 14, bottom - 12
+    radius = VIAL_W // 2 - 1
+    glass = [x0, y0, x1, y1]
+
+    # The liquid fills the glass's whole outline and the wall is drawn over
+    # it, so no background shows between them at the rounded ends.
     colors = [base._rgb(card_theme.THEMES[t]["frame"]) for t in tiers]
-    bar = Image.new("RGBA", (METER_BAR_W, last - first + 16), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(bar)
-    for y in range(bar.height):
-        bd.line([(0, y), (bar.width, y)],
-                fill=_blend(colors, y / (bar.height - 1)) + (255,))
-    mask = Image.new("L", bar.size, 0)
+    liquid = Image.new("RGBA", (x1 - x0 + 1, y1 - y0 + 1), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(liquid)
+    for y in range(liquid.height):
+        ld.line([(0, y), (liquid.width, y)],
+                fill=_blend(colors, y / (liquid.height - 1)) + (255,))
+    mask = Image.new("L", liquid.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle(
-        [0, 0, bar.width - 1, bar.height - 1], 6, fill=255)
-    sheet.paste(bar, (bar_x0, first - 8), mask)
+        [0, 0, liquid.width - 1, liquid.height - 1], radius, fill=255)
+    sheet.paste(liquid, (x0, y0), mask)
+
+    # Bubbles in the liquid, then the shine and the wall in front of them.
+    over = Image.new("RGBA", sheet.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(over)
+    inner_x0, inner_x1 = x0 + VIAL_WALL, x1 - VIAL_WALL
+    inner_y0, inner_y1 = y0 + radius, y1 - radius
+    for across, down, r in VIAL_BUBBLES:
+        bx = inner_x0 + across * (inner_x1 - inner_x0)
+        by = inner_y0 + down * (inner_y1 - inner_y0)
+        od.ellipse([bx - r, by - r, bx + r, by + r], fill=VIAL_BUBBLE_FILL,
+                   outline=VIAL_BUBBLE, width=1)
+    sheet.alpha_composite(over)
+    over = Image.new("RGBA", sheet.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(over)
+    shine_x = x0 + VIAL_WALL + 2
+    od.line([(shine_x, y0 + radius), (shine_x, y1 - radius)], fill=VIAL_SHINE,
+            width=2)
+    od.rounded_rectangle(glass, radius, outline=VIAL_GLASS, width=VIAL_WALL)
+    sheet.alpha_composite(over)
 
     draw = ImageDraw.Draw(sheet)
-    label_x = bar_x1 + 12
+    first, last = y0 + radius + 4, y1 - radius - 4
     font = _font(METER_FONT)
     for i, t in enumerate(tiers):
         y = round(first + i * (last - first) / (len(tiers) - 1))
         here = t == look.tier
-        draw.line([(bar_x1 + 2, y), (bar_x1 + 7, y)], fill=WHITE, width=2)
-        draw.text((label_x, y), DEPTHS[t], font=font,
-                  fill=ACCENT if here else DIM, anchor="lm")
+        draw.line([(x1 + 2, y), (x1 + 7, y)], fill=WHITE, width=2)
+        draw.text((left + LABEL_X, y), DEPTHS[t], font=font,
+                  fill=ACCENT if here else WHITE, anchor="lm")
         if here:
-            # Crisp square ends: a 3px line across the bar and its tick, and
+            # Crisp square ends: a 3px line across the vial and its tick, and
             # a small pointer set off to the left.
-            draw.rectangle([bar_x0 - 4, y - 1, bar_x1 + 7, y + 1], fill=ACCENT)
-            draw.polygon([(bar_x0 - 12, y - 5), (bar_x0 - 12, y + 5),
-                          (bar_x0 - 7, y)], fill=ACCENT)
+            draw.rectangle([x0 - 3, y - 1, x1 + 7, y + 1], fill=ACCENT)
+            draw.polygon([(x0 - 11, y - 5), (x0 - 11, y + 5), (x0 - 6, y)],
+                         fill=ACCENT)
 
 
 WISH_COLS = [Col("RARITY", base.BADGE_X, kind="badge"),
@@ -350,30 +424,30 @@ def _draw_wish_grid(sheet, draw, top: int, wishes: list[list], cells: int,
 
 
 def render_profile(title: str, subtitle: str, tiles: list[tuple[str, str]],
-                   wish_title: str, wishes: list[list], slots: int,
-                   note: str | None, look=card_theme.PLAIN) -> Image.Image:
+                   wish_title: str, wishes: list[list],
+                   note: str | list | None, look=card_theme.PLAIN) -> Image.Image:
+    """The profile shows only the wishes made; /wish list shows open slots.
+    With no wishes the section is left out."""
     tile_rows = (len(tiles) + TILE_COLS - 1) // TILE_COLS
     tiles_top = 100
-    wish_top = tiles_top + tile_rows * (TILE_H + TILE_GAP) + 10
-    cells = max(slots, len(wishes), 1)
-    grid_bottom = wish_top + 36 + _grid_height(cells)
+    tiles_bottom = tiles_top + tile_rows * (TILE_H + TILE_GAP) - TILE_GAP
+    wish_top = tiles_bottom + 10 + TILE_GAP
+    cells = len(wishes)
+    body_bottom = (wish_top + 36 + _grid_height(cells)) if cells else tiles_bottom
     # With no footer line (a maxed tank), the bottom margin matches the sides:
     # LEFT from the outer edge, border included.
-    height = grid_bottom + (base.FOOT_H + 10 if note else LEFT)
-    sheet, draw = look.panel(height, keep_out=[(0, 100),
-                                               (wish_top - 4, wish_top + 30)])
+    height = body_bottom + (base.FOOT_H + 10 if note else LEFT)
+    keep_out = [(0, 100)] + ([(wish_top - 4, wish_top + 30)] if cells else [])
+    sheet, draw = look.panel(height, keep_out=keep_out)
 
     # A long name shrinks rather than running into the tier badge.
-    title_font = PlayerCanvas._fit_font(title.upper(), draw, base.FONT_LABEL, 28,
-                                        base.WIDTH - 76 - look.gauge_room,
-                                        min_size=20)
-    draw.text((LEFT, 26), title.upper(), font=title_font, fill=ACCENT)
-    # "Label: value" reads like the stat line on the other screens: the label
-    # in yellow, the value in white.
+    base.draw_title(draw, title, LEFT, base.WIDTH - LEFT - look.gauge_room,
+                    name=True)
+    # "Label: value" reads like the stat line on the other screens: a 5x5
+    # label in yellow, the value in the game font in white.
     label, sep, value = subtitle.partition(": ")
-    runs = ([(label + sep, ACCENT, 0), (value, WHITE, 0)] if sep
-            else [(subtitle, WHITE, 0)])
-    base._runs(draw, runs, LEFT, 62, _font(20, label=True))
+    base.label_line(draw, [(label, value)] if sep else [("", subtitle)], LEFT,
+                    base.STAT_BASELINE, base.WIDTH - LEFT)
 
     width = tile_width(look)
     for i, (label, value) in enumerate(tiles):
@@ -382,12 +456,13 @@ def render_profile(title: str, subtitle: str, tiles: list[tuple[str, str]],
               tiles_top + r * (TILE_H + TILE_GAP), label, value, look.tile,
               look.edge, width)
     if look.themed:
-        _draw_meter(sheet, tiles_top, wish_top - 10 - TILE_GAP, look)
+        _draw_meter(sheet, tiles_top, tiles_bottom, look)
 
-    draw.text((LEFT, wish_top), wish_title.upper(), font=_font(20, label=True),
-              fill=ACCENT)
-    _draw_wish_grid(sheet, draw, wish_top + 36, wishes, cells, look)
-    _footer(draw, height, wish_top + 36 + _grid_height(cells), note, None)
+    if cells:
+        draw.text((LEFT, wish_top), wish_title.upper(),
+                  font=_font(20, label=True), fill=ACCENT)
+        _draw_wish_grid(sheet, draw, wish_top + 36, wishes, cells, look)
+    _footer(draw, height, body_bottom, note, None, sentence=True)
     look.finish(sheet)
     return sheet
 
@@ -403,7 +478,8 @@ def render_wishes(title: str, stats: list[tuple[str, str]], wishes: list[list],
     base._draw_head(sheet, draw, title, stats, columns=[],
                     reserve=look.gauge_room)
     _draw_wish_grid(sheet, draw, grid_top, wishes, cells, look)
-    _footer(draw, height, grid_top + _grid_height(cells), note, None)
+    _footer(draw, height, grid_top + _grid_height(cells), note, None,
+            sentence=True)
     look.finish(sheet)
     return sheet
 
@@ -473,8 +549,9 @@ def as_file(png: bytes, stem: str, description: str | None = None):
 
 
 def table_file(stem: str, title: str, stats, cols, rows, index: int = 0,
-               note: str | None = None, per_page: int = ROWS_PER_PAGE):
+               note: str | None = None, per_page: int = ROWS_PER_PAGE,
+               name_title: bool = False):
     image = render_table(title, stats, cols, rows, index, note,
-                         per_page=per_page)
+                         per_page=per_page, name_title=name_title)
     return as_file(to_png(image), stem,
                    table_alt(title, stats, cols, rows, index, per_page))
