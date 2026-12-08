@@ -980,13 +980,17 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
 
     ctx = types.SimpleNamespace(
         defer=noop, guild=None, author=types.SimpleNamespace(id=4),
-        bot=types.SimpleNamespace(get_user=lambda user_id: None),
+        bot=types.SimpleNamespace(get_user=lambda user_id: (
+            types.SimpleNamespace(display_name="Discordy") if user_id == 2
+            else None)),
         followup=types.SimpleNamespace(send=send))
     await cmd.Cards.tank_leaderboard.callback(cmd.Cards.__new__(cmd.Cards), ctx)
     assert [row[0][0] for row in drawn[0]] == ["1", "2", "2", "4"]
-    # Uncached holders fall back to their linked IGN, then to the bare id.
+    # Linked players show their IGN; unlinked ones their Discord name, or
+    # the bare id when the bot cannot see them.
     assert drawn[0][3][1][0] == "Fishy (you)"
     assert drawn[0][0][1][0] == "User 1"
+    assert drawn[0][1][1][0] == "Discordy"
     # Medals follow the place, so both players sharing second get silver.
     assert [row[0][1] for row in drawn[0]][:3] == [
         cmd.panels.MEDALS[1], cmd.panels.MEDALS[2], cmd.panels.MEDALS[2]]

@@ -153,23 +153,27 @@ def _wish_rows(wishes: list) -> list:
     return rows
 
 
-def _display_name(ctx, user_id: int, igns: dict | None = None) -> str:
-    """A name to draw. Images cannot carry mentions, so fall back to the
-    cached user, then to the linked IGN, then to the bare id."""
-    member = ctx.guild.get_member(user_id) if ctx.guild else None
-    user = member or ctx.bot.get_user(user_id)
-    if user:
-        return user.display_name
-    return (igns or {}).get(user_id) or f"User {user_id}"
+async def _names(ctx, user_ids) -> dict[int, str]:
+    """Names to draw on an image, which cannot carry mentions.
+
+    The linked IGN wherever there is one, so every screen names players the
+    same way. Unlinked players get their Discord name, or the bare id when the
+    bot cannot see them at all.
+    """
+    ids = list(dict.fromkeys(user_ids))
+    names = await asyncio.to_thread(cardlib.db_get_igns, ids) if ids else {}
+    for uid in ids:
+        if uid not in names:
+            member = ctx.guild.get_member(uid) if ctx.guild else None
+            user = member or ctx.bot.get_user(uid)
+            names[uid] = user.display_name if user else f"User {uid}"
+    return names
 
 
-async def _uncached_igns(ctx, user_ids) -> dict[int, str]:
-    """Linked IGNs for the ids the bot cannot name from its cache."""
-    missing = [u for u in user_ids
-               if not ((ctx.guild and ctx.guild.get_member(u)) or ctx.bot.get_user(u))]
-    if not missing:
-        return {}
-    return await asyncio.to_thread(cardlib.db_get_igns, missing)
+async def _name(ctx, user) -> str:
+    """One player's name for an image: the linked IGN, else the Discord name."""
+    igns = await asyncio.to_thread(cardlib.db_get_igns, [user.id])
+    return igns.get(user.id) or user.display_name
 
 
 def _stars(n: int) -> str:
@@ -2108,7 +2112,7 @@ class Cards(commands.Cog):
         look = card_theme.look(tank_tier)
         tank_name = cardlib.TANK_TIERS[tank_tier]["name"]
         # The tier badge names the tank on the image; the alt text says it.
-        title = f"{target.display_name}'s tank"
+        title = f"{await _name(ctx, target)}'s tank"
         alt_title = f"{title} ({tank_name})"
 
         def render(index):
@@ -2154,7 +2158,7 @@ class Cards(commands.Cog):
                  f"{p['owned']}/{p['total']}",
                  f"+{cardlib.set_rating(p['set'])}"]
                 for p in progress]
-        title = f"{'Your' if mine else target.display_name + chr(39) + 's'} sets"
+        title = "Your sets" if mine else f"{await _name(ctx, target)}'s sets"
         png = await asyncio.to_thread(
             lambda: panels.to_png(panels.render_table(
                 title, stats, SET_COLS, rows, 0, None,
@@ -2225,9 +2229,10 @@ class Cards(commands.Cog):
         # The tier badge names the tank on the image; the alt text says it.
         subtitle = f"Rank: #{place}" if place else "Rank: Unranked"
 
+        name = await _name(ctx, ctx.author)
         image = await asyncio.to_thread(
             panels.render_profile,
-            f"{ctx.author.display_name}'s tank",
+            f"{name}'s tank",
             subtitle, tiles,
             f"Wishes ({len(wishes)}/{spec['wishes']})", _wish_rows(wishes),
             spec["wishes"], note, card_theme.look(tier))
@@ -2236,7 +2241,7 @@ class Cards(commands.Cog):
                    + (f", {limited} {ctext.LIMITED}" if limited else "")
                    + f", {rating:,} Rating, {wallet['pearls']:,} Pearls")
         alt = panels.alt_text(
-            f"{ctx.author.display_name}'s tank, {spec['name']} (Tier {tier}), "
+            f"{name}'s tank, {spec['name']} (Tier {tier}), "
             f"{subtitle}",
             [(v, label) for label, v in tiles],
             [panels.wish_alt("Wishes", [], _wish_rows(wishes), spec["wishes"])])
@@ -2334,10 +2339,10 @@ class Cards(commands.Cog):
 
         ranks = await asyncio.to_thread(cardlib.db_get_ranks,
                                         [r["user"] for r in standings])
-        igns = await _uncached_igns(ctx, [r["user"] for r in standings])
+        names = await _names(ctx, [r["user"] for r in standings])
         rows = []
         for r in standings:
-            name = _display_name(ctx, r["user"], igns)
+            name = names[r["user"]]
             limited = r.get("limited", 0)
             color = panels.rank_text_color(ranks.get(r["user"]))
             rows.append([
@@ -2692,10 +2697,10 @@ class Cards(commands.Cog):
         ranks = await asyncio.to_thread(cardlib.db_get_ranks,
                                         [o["user"] for o in shown])
         places = _places(shown, lambda o: (o["copies"], o["best"]))
-        igns = await _uncached_igns(ctx, [o["user"] for o in shown])
+        names = await _names(ctx, [o["user"] for o in shown])
         rows = []
         for place, o in zip(places, shown):
-            name = _display_name(ctx, o["user"], igns)
+            name = names[o["user"]]
             rows.append([
                 (str(place), panels.MEDALS.get(place, panels.WHITE)),
                 (f"{name} (you)" if o["user"] == ctx.author.id else name,
@@ -2744,7 +2749,7 @@ class Cards(commands.Cog):
         have = sum(1 for e in entries if e["slug"] in owned)
         members = sum(1 for e in entries if e.get("member"))
 
-        igns = await _uncached_igns(
+        names = await _names(
             ctx, {e["owner"] for e in entries
                   if e.get("member") and e["minted"] and not e["retired"]})
         rows = []
@@ -2754,7 +2759,7 @@ class Cards(commands.Cog):
                 if e["retired"]:
                     status = "Retired"
                 elif e["minted"]:
-                    status = f"Held by {_display_name(ctx, e['owner'], igns)}"
+                    status = f"Held by {names[e['owner']]}"
                 else:
                     status = "Unminted"
             row_tier = cardlist.display_tier(e)
