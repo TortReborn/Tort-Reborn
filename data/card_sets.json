@@ -4,7 +4,6 @@
   {
    "id": "raid-pantheon",
    "name": "Raid Pantheon",
-   "description": "Every Wynn raid boss",
    "pearls": 20000,
    "slugs": [
     "grootslang-wyrmling",
@@ -17,7 +16,6 @@
   {
    "id": "fruman-crown",
    "name": "Fruman Crown",
-   "description": "Fruma's queen and sovereigns",
    "pearls": 17500,
    "slugs": [
     "her-majesty",
@@ -32,7 +30,6 @@
   {
    "id": "fruman-resistance",
    "name": "Fruman Resistance",
-   "description": "Fruma's rebel cells",
    "pearls": 12000,
    "slugs": [
     "syndra",
@@ -51,7 +48,6 @@
   {
    "id": "legends-of-the-provinces",
    "name": "Province Legends",
-   "description": "Old kings, heroes and villains",
    "pearls": 12500,
    "slugs": [
     "aledar",
@@ -72,7 +68,6 @@
   {
    "id": "festival-spirits",
    "name": "Festival Spirits",
-   "description": "Festival hosts and guides",
    "pearls": 3000,
    "slugs": [
     "aster",
@@ -87,7 +82,6 @@
   {
    "id": "dungeon-keepers",
    "name": "Dungeon Keepers",
-   "description": "Every final dungeon boss",
    "pearls": 3000,
    "slugs": [
     "witherhead",
@@ -105,7 +99,6 @@
   {
    "id": "the-qira-hive",
    "name": "The Qira Hive",
-   "description": "Qira, her five Division Leaders and her servant",
    "pearls": 4000,
    "slugs": [
     "qira-mistress-of-the-hive",
@@ -120,7 +113,6 @@
   {
    "id": "boss-altars",
    "name": "Boss Altars",
-   "description": "Bosses found in the provinces",
    "pearls": 8000,
    "slugs": [
     "durum-protector",

@@ -33,9 +33,9 @@ def _static(monkeypatch, sets):
 
 
 TWO_SETS = [
-    {"id": "a", "name": "Set A", "description": "a", "pearls": 100, "slugs": ["bob", "sui"]},
-    {"id": "b", "name": "Set B", "description": "b", "pearls": 200, "slugs": ["sui", "rex", "zeph"]},
-    {"id": "empty", "name": "Nothing", "description": "", "pearls": 999, "slugs": []},
+    {"id": "a", "name": "Set A", "pearls": 100, "slugs": ["bob", "sui"]},
+    {"id": "b", "name": "Set B", "pearls": 200, "slugs": ["sui", "rex", "zeph"]},
+    {"id": "empty", "name": "Nothing", "pearls": 999, "slugs": []},
 ]
 
 
@@ -105,7 +105,7 @@ def test_shipped_sets_are_well_formed():
         on_disk = json.load(f)["sets"]
     assert len(on_disk) == 8
     for s in on_disk:
-        assert s["name"] and s["description"]
+        assert s["name"]
         assert isinstance(s["pearls"], int) and s["pearls"] > 0
         assert s["slugs"] and len(set(s["slugs"])) == len(s["slugs"])
         assert all(x in static["by_slug"] for x in s["slugs"]), s["id"]

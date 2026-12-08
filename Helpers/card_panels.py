@@ -499,8 +499,7 @@ def render_wishes(title: str, stats: list[tuple[str, str]], wishes: list[list],
 # ── set page ──────────────────────────────────────────────────────────────────
 
 SET_CARD_GAP = 10
-SET_DESC_BASELINE = 124
-SET_CARDS_TOP = 146
+SET_CARDS_TOP = 108
 
 
 def _set_card(card: dict, owned: set) -> Image.Image:
@@ -513,10 +512,10 @@ def _set_card(card: dict, owned: set) -> Image.Image:
     return img if card.get("slug") in owned else card_render.dim_card(img)
 
 
-def render_set(name: str, description: str, stats: list[tuple[str, str]],
-               cards: list[dict], owned: set) -> Image.Image:
-    """One card set: its name, progress and reward, a line saying what it
-    is, then every card in it, five to a row, the missing ones dimmed."""
+def render_set(name: str, stats: list[tuple[str, str]], cards: list[dict],
+               owned: set) -> Image.Image:
+    """One card set: its name, progress and reward, then every card in it,
+    five to a row, the missing ones dimmed."""
     w = int(card_render.W * card_render.SPREAD_SCALE)
     h = int(card_render.H * card_render.SPREAD_SCALE)
     cols = min(card_render.SPREAD_COLS, max(1, len(cards)))
@@ -525,11 +524,6 @@ def render_set(name: str, description: str, stats: list[tuple[str, str]],
     sheet, draw = base._panel(height)
     base.draw_title(draw, name, LEFT, RIGHT, name=True)
     base.label_line(draw, stats, LEFT, base.STAT_BASELINE, RIGHT)
-    if description:
-        font = PlayerCanvas._fit_font(description, draw, base.FONT_NAME,
-                                      NOTE_SIZE, RIGHT - LEFT, min_size=16)
-        draw.text((LEFT - base.ink_left(description, font), SET_DESC_BASELINE),
-                  description, font=font, fill=DIM, anchor="ls")
     # Each row is centred, so a short last row sits under the middle.
     for r in range(rows):
         row = cards[r * cols:(r + 1) * cols]

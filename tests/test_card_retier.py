@@ -143,7 +143,7 @@ def test_card_sets_load_and_every_member_exists():
     for disk, live in zip(on_disk, loaded):
         assert live["slugs"] == disk["slugs"], f"{disk['id']} names a slug that is not a card"
         assert len(set(disk["slugs"])) == len(disk["slugs"])
-        assert disk["name"] and disk["description"]
+        assert disk["name"]
     assert len(loaded) == 8
 
 

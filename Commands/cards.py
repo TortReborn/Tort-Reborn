@@ -610,7 +610,7 @@ class SetPickView(discord.ui.View):
                             f"+{cardlib.set_rating(s)} Rating")]
         png = await asyncio.to_thread(
             lambda: panels.to_png(panels.render_set(
-                s["name"], s["description"], stats, cards, self.owned)))
+                s["name"], stats, cards, self.owned)))
         # The image dims what is missing; the words name it.
         who = "You" if self.target.id == self.owner_id else self.target.display_name
         if p["complete"]:
@@ -618,7 +618,7 @@ class SetPickView(discord.ui.View):
         else:
             names = ", ".join(cardlib.get_card(x)["name"] for x in p["missing"])
             state = f"{who}: missing {names}"
-        alt = panels.alt_text(s["name"], stats, [s["description"], state])
+        alt = panels.alt_text(s["name"], stats, [state])
         await interaction.edit_original_response(
             content=discord.utils.escape_markdown(state), embed=None,
             file=panels.as_file(png, "set", alt), attachments=[], view=self)
