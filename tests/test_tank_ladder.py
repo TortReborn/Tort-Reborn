@@ -76,16 +76,25 @@ def test_every_rung_climbs_and_pays_for_itself():
         assert high["cost"] > low["cost"]
         assert high["bank"] > low["bank"]
         assert high["trickle"] > low["trickle"]
-        assert high["wishes"] == low["wishes"] + 2
+        assert high["wishes"] >= low["wishes"]
         # A rung that granted nothing but a bigger bill would be a trap.
         assert (high["bank"], high["trickle"], high["wishes"]) != \
                (low["bank"], low["trickle"], low["wishes"])
 
 
+def test_wish_slots_climb_or_the_rung_unlocks_a_perk():
+    assert [cardlib.TANK_TIERS[t]["wishes"] for t in sorted(cardlib.TANK_TIERS)]         == [2, 3, 6, 9, 9, 12, 15]
+    # Deep Sea adds no wish slots; the streak save is what it unlocks instead.
+    perks = {cardlib.STREAK_SAVE_TIER}
+    for tier in sorted(cardlib.TANK_TIERS)[1:]:
+        if cardlib.TANK_TIERS[tier]["wishes"] == cardlib.TANK_TIERS[tier - 1]["wishes"]:
+            assert tier in perks, tier
+
+
 def test_bank_cap_and_wish_slots_answer_for_every_rung():
     for tier, spec in cardlib.TANK_TIERS.items():
         assert cardlib.bank_cap(tier) == spec["bank"]
-        assert cardlib.wish_slots(tier) == spec["wishes"] == tier * 2
+        assert cardlib.wish_slots(tier) == spec["wishes"]
     # An unknown rung falls back to the first rather than raising at a player.
     assert cardlib.bank_cap(99) == cardlib.TANK_TIERS[1]["bank"]
     assert cardlib.wish_slots(0) == cardlib.TANK_TIERS[1]["wishes"]

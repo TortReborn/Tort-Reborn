@@ -810,6 +810,20 @@ def test_standings_read_the_live_collection(card_db, monkeypatch):
         (USER, 3, 1), (OTHER, 2, 2)]
 
 
+def test_profile_rank_uses_the_live_collection_and_shares_ties(monkeypatch):
+    monkeypatch.setattr(cardlib, "get_card", lambda slug: card(slug, "normal"))
+    standings = [{"user": OTHER, "rating": 5, "uniques": 3, "copies": 4},
+                 {"user": USER, "rating": 9, "uniques": 9, "copies": 9},  # stale self
+                 {"user": 3, "rating": 1, "uniques": 1, "copies": 1}]
+    entry = {"total": 1, "levels": {0: 1}}
+    mine = {"a": dict(entry)}
+    assert cardlib.standing_rank(USER, mine, standings) == 2
+    assert cardlib.standing_rank(USER, {}, standings) is None
+    tied = [{"user": OTHER, **dict(zip(("rating", "uniques", "copies"),
+                                         (cardlib.collection_rating(mine), 1, 1)))}]
+    assert cardlib.standing_rank(USER, mine, tied) == 1
+
+
 def test_the_refund_sweep_keeps_the_stars_and_pays_once(card_db, monkeypatch):
     monkeypatch.setattr(refund_old_fusions, "tier_of", lambda slug: "normal")
     give(card_db, USER, "a", 1, stars=1)
@@ -956,12 +970,22 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
     async def send(**kwargs):
         sent.append(kwargs)
 
+    monkeypatch.setattr(cardlib, "db_get_ranks", lambda ids: {})
+    drawn = []
+    monkeypatch.setattr(cmd.panels, "table_file",
+                        lambda stem, title, stats, cols, rows, *a, **k:
+                        drawn.append(rows) or "image")
+
     ctx = types.SimpleNamespace(
         defer=noop, guild=None, author=types.SimpleNamespace(id=4),
+        bot=types.SimpleNamespace(get_user=lambda user_id: None),
         followup=types.SimpleNamespace(send=send))
     await cmd.Cards.tank_leaderboard.callback(cmd.Cards.__new__(cmd.Cards), ctx)
-    lines = sent[0]["embed"].description.splitlines()
-    assert [line.split("`")[1].strip() for line in lines] == ["1", "2", "2", "4"]
+    assert [row[0][0] for row in drawn[0]] == ["1", "2", "2", "4"]
+    # Medals follow the place, so both players sharing second get silver.
+    assert [row[0][1] for row in drawn[0]][:3] == [
+        cmd.panels.MEDALS[1], cmd.panels.MEDALS[2], cmd.panels.MEDALS[2]]
+    assert sent[0]["content"] == "You are #4 on 5 Rating"
     assert len(scans) == 1
 
 
@@ -1347,3 +1371,36 @@ async def test_a_failed_done_edit_can_be_repaired_without_retrading(monkeypatch)
     await view.accept.callback(retry)
     assert len(calls) == 1
     assert "Trade done" in retry.edits[-1]["embed"].description
+
+
+def test_the_streak_save_counts_down_to_the_day_the_claim_sql_allows_it():
+    """The claim spends a save when last_streak_save <= today - STREAK_SAVE_DAYS,
+    so the counter reads 1/1 from exactly that age and 0/1 before it."""
+    days = cardlib.STREAK_SAVE_DAYS
+    assert cardlib.streak_save_days_left(None) == 0
+    assert cardlib.streak_save_days_left(0) == days
+    assert cardlib.streak_save_days_left(days - 1) == 1
+    assert cardlib.streak_save_days_left(days) == 0
+    assert cardlib.streak_save_days_left(days + 30) == 0
+
+
+def test_a_list_over_a_shrunk_limit_keeps_its_wishes_until_trimmed(card_db):
+    """Coastal Waters went from 4 slots to 3. A player with 4 keeps all 4,
+    and can add again only once they are back under the new limit."""
+    card_db.execute("""CREATE TEMP TABLE card_wishlist (
+        "user" BIGINT NOT NULL, card VARCHAR(64) NOT NULL,
+        added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY ("user", card))""")
+    card_db.connection.commit()
+    for slug in "abcd":
+        card_db.execute('INSERT INTO card_wishlist ("user", card) VALUES (%s, %s)',
+                        (USER, slug))
+    card_db.connection.commit()
+    limit = cardlib.TANK_TIERS[2]["wishes"]
+    assert limit == 3
+    assert len(cardlib.db_get_wishes(USER)) == 4          # nothing trimmed: 4/3
+    assert cardlib.db_add_wish(USER, "e", limit) == "full"
+    assert cardlib.db_remove_wish(USER, "a")               # 3/3
+    assert cardlib.db_add_wish(USER, "e", limit) == "full"
+    assert cardlib.db_remove_wish(USER, "b")               # 2/3
+    assert cardlib.db_add_wish(USER, "e", limit) == "added"
+    assert cardlib.db_add_wish(USER, "f", limit) == "full"

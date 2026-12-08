@@ -3,7 +3,7 @@
  "sets": [
   {
    "id": "raid-pantheon",
-   "name": "The Raid Pantheon",
+   "name": "Raid Pantheon",
    "description": "Every Wynn raid boss",
    "pearls": 20000,
    "slugs": [
@@ -16,7 +16,7 @@
   },
   {
    "id": "fruman-crown",
-   "name": "The Fruman Crown",
+   "name": "Fruman Crown",
    "description": "Fruma's queen and sovereigns",
    "pearls": 17500,
    "slugs": [
@@ -31,7 +31,7 @@
   },
   {
    "id": "fruman-resistance",
-   "name": "The Fruman Resistance",
+   "name": "Fruman Resistance",
    "description": "Fruma's rebel cells",
    "pearls": 12000,
    "slugs": [
@@ -50,7 +50,7 @@
   },
   {
    "id": "legends-of-the-provinces",
-   "name": "Legends of the Provinces",
+   "name": "Province Legends",
    "description": "Old kings, heroes and villains",
    "pearls": 12500,
    "slugs": [

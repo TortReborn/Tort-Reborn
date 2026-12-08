@@ -36,6 +36,55 @@ FRAME = "#3474eb"
 WHITE = "#ffffff"
 ROW_FILL = (255, 255, 255, 15)
 
+# Readability. Text must reach WCAG AA (4.5:1) against whatever it sits on.
+# TEXT_SURFACE is the brightest surface any card screen puts text on; a
+# themed surface must stay at or below its luminance (the audit checks).
+AA = 4.5
+TEXT_SURFACE = "#2a3654"
+
+
+def _rgb(color) -> tuple:
+    if isinstance(color, str):
+        color = color.lstrip("#")
+        return tuple(int(color[i:i + 2], 16) for i in (0, 2, 4))
+    return tuple(color[:3])
+
+
+def luminance(color) -> float:
+    def channel(c):
+        c /= 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (channel(c) for c in _rgb(color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a, b) -> float:
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def readable(color, background=TEXT_SURFACE, ratio: float = AA) -> str:
+    """The colour, lightened toward white only as far as it takes to read."""
+    rgb = _rgb(color)
+    for step in range(0, 101, 2):
+        t = step / 100
+        mixed = tuple(round(c + (255 - c) * t) for c in rgb)
+        if contrast(mixed, background) >= ratio:
+            return "#%02x%02x%02x" % mixed
+    return WHITE
+
+
+_TEXT_COLORS: dict[str, str] = {}
+
+
+def tier_text_color(tier: str) -> str:
+    """A tier's colour for text. Badges keep the raw colour; names use this,
+    since the darker tiers (Mythic most of all) fail AA as they are."""
+    if tier not in _TEXT_COLORS:
+        style = card_render.TIERS.get(tier, card_render.TIERS["normal"])
+        _TEXT_COLORS[tier] = readable(style["badge"])
+    return _TEXT_COLORS[tier]
+
 NAME_SIZE = 24
 TEXT_DY = 4
 
@@ -105,10 +154,10 @@ def _panel(height: int):
     return card, ImageDraw.Draw(card)
 
 
-def _row_stripe(sheet: Image.Image, y: int):
+def _row_stripe(sheet: Image.Image, y: int, fill=ROW_FILL):
     block = Image.new("RGBA", (WIDTH - 56, ROW_H - 2), (0, 0, 0, 0))
     ImageDraw.Draw(block).rounded_rectangle(
-        [0, 0, block.width - 1, block.height - 1], 6, fill=ROW_FILL)
+        [0, 0, block.width - 1, block.height - 1], 6, fill=fill)
     sheet.paste(block, (28, y - 2), block)
 
 
@@ -143,12 +192,12 @@ def _draw_stars(sheet: Image.Image, draw: ImageDraw.ImageDraw, level: int,
 
 
 def _draw_row(sheet: Image.Image, draw: ImageDraw.ImageDraw, stack: Stack,
-              y: int, striped: bool):
+              y: int, striped: bool, stripe=ROW_FILL):
     card = stack.card
     tier = display_tier(card)
     style = card_render.TIERS.get(tier, card_render.TIERS["normal"])
     if striped:
-        _row_stripe(sheet, y)
+        _row_stripe(sheet, y, stripe)
 
     badge = _badge(tier)
     if badge:
@@ -163,7 +212,8 @@ def _draw_row(sheet: Image.Image, draw: ImageDraw.ImageDraw, stack: Stack,
     if max_stars and stack.star >= max_stars:
         card_render._draw_rainbow_text(sheet, name, font, NAME_X, text_y)
     else:
-        draw.text((NAME_X, text_y), name, font=font, fill=style["badge"])
+        draw.text((NAME_X, text_y), name, font=font,
+                  fill=tier_text_color(tier))
 
     if max_stars and stack.star > 0:
         _draw_stars(sheet, draw, card_render._tier_level(stack.star, max_stars),
@@ -189,50 +239,82 @@ COLUMNS = [(BADGE_X, "RARITY", "la"), (NAME_X, "CARD", "la"),
 
 
 def _draw_head(sheet: Image.Image, draw: ImageDraw.ImageDraw, title: str,
-               stats: list[tuple[str, str]]):
-    draw.text((38, 26), title.upper(),
-              font=PlayerCanvas._font(FONT_LABEL, 28), fill=ACCENT)
+               stats: list[tuple[str, str]], columns=None, reserve: int = 0):
+    # A long name shrinks the title rather than running into the tier badge.
+    # The badge stays level with the title, so the stat line has the full width.
+    title_font = PlayerCanvas._fit_font(title.upper(), draw, FONT_LABEL, 28,
+                                        WIDTH - 76 - reserve, min_size=20)
+    draw.text((38, 26), title.upper(), font=title_font, fill=ACCENT)
 
     runs = []
     for value, label in stats:
         runs += [(f"{label}: ", ACCENT, 0), (value, WHITE, STAT_GAP)]
-    _runs(draw, runs, 38, 62, PlayerCanvas._font(FONT_LABEL, 20))
+    # A long stat line steps the font down rather than running off the panel.
+    for size in (20, 18, 16):
+        font = PlayerCanvas._font(FONT_LABEL, size)
+        width = sum(draw.textlength(t, font=font) + g for t, _, g in runs)
+        if 38 + width - STAT_GAP <= WIDTH - 38:
+            break
+    _runs(draw, runs, 38, 62, font)
 
-    for x, label, anchor in COLUMNS:
+    for x, label, anchor in (COLUMNS if columns is None else columns):
         draw.text((x, 100), label, font=PlayerCanvas._font(FONT_LABEL, 20),
                   fill=ACCENT, anchor=anchor)
 
 
+FRAME_W = 20   # the panel's coloured border
+
+
+def footer_text(draw: ImageDraw.ImageDraw, text: str, x: int, top: int,
+                height: int, fill, right: bool = False):
+    """Footer text centred on its ink between the content above (top) and the
+    panel's border, so it sits in the middle of the strip, not on the edge."""
+    font = PlayerCanvas._font(FONT_LABEL, 20)
+    box = draw.textbbox((0, 0), text, font=font)
+    middle = (top + height - FRAME_W) / 2
+    y = round(middle - (box[1] + box[3]) / 2)
+    draw.text((x - box[2] if right else x, y), text, font=font, fill=fill)
+
+
 def render_page(stacks: list[Stack], index: int, title: str,
-                stats: list[tuple[str, str]]) -> Image.Image:
+                stats: list[tuple[str, str]], look=None) -> Image.Image:
+    """look is a card_theme.Look; None draws the plain look."""
     chunk = stacks[index * ROWS_PER_PAGE:(index + 1) * ROWS_PER_PAGE]
     total = page_count(stacks)
     rows = ROWS_PER_PAGE if total > 1 else max(1, len(chunk))
     height = HEAD_H + rows * ROW_H + FOOT_H
-    sheet, draw = _panel(height)
-    _draw_head(sheet, draw, title, stats)
+    if look is None:
+        sheet, draw = _panel(height)
+        stripe, reserve = ROW_FILL, 0
+    else:
+        sheet, draw = look.panel(height, keep_out=[(0, HEAD_H)],
+                                 table_from=HEAD_H if look.themed else None)
+        stripe, reserve = look.stripe, look.gauge_room
+    _draw_head(sheet, draw, title, stats, reserve=reserve)
 
     for i, stack in enumerate(chunk):
-        _draw_row(sheet, draw, stack, HEAD_H + i * ROW_H, striped=i % 2 == 0)
+        _draw_row(sheet, draw, stack, HEAD_H + i * ROW_H, striped=i % 2 == 0,
+                  stripe=stripe)
 
     page = f"Page {index + 1}" if total == 1 else f"Page {index + 1} of {total}"
-    font = PlayerCanvas._font(FONT_LABEL, 20)
-    box = draw.textbbox((0, 0), page, font=font)
-    draw.text((WIDTH - 22 - box[2], height - 22 - box[3]), page, font=font,
-              fill=ACCENT)
+    footer_text(draw, page, WIDTH - 38, HEAD_H + rows * ROW_H, height, ACCENT,
+                right=True)
+    if look is not None:
+        look.finish(sheet)
     return sheet
 
 
 def page_file(stacks: list[Stack], index: int, title: str,
-              stats: list[tuple[str, str]]):
+              stats: list[tuple[str, str]], look=None, alt_title: str | None = None):
+    """alt_title names what the image only shows, such as the tier badge."""
     import discord
 
     # RGBA, not RGB: the rounded corners are alpha and flattening squares them.
     buf = BytesIO()
-    render_page(stacks, index, title, stats).save(buf, format="PNG")
+    render_page(stacks, index, title, stats, look).save(buf, format="PNG")
     buf.seek(0)
     return discord.File(buf, filename=f"tank_{index}_{int(time.time())}.png",
-                        description=alt_text(stacks, index, title))
+                        description=alt_text(stacks, index, alt_title or title))
 
 
 def alt_text(stacks: list[Stack], index: int, title: str) -> str:

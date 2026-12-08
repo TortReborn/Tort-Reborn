@@ -678,6 +678,22 @@ async def test_bait_reports_when_the_streak_was_saved(monkeypatch):
     assert ctx.followup.send.call_args.kwargs["embed"].footer.text == "Max Streak (saved)"
 
 
+@pytest.mark.asyncio
+async def test_bait_counts_the_streak_save_on_tanks_that_have_one(monkeypatch):
+    monkeypatch.setattr(cardlib, "db_claim_daily", lambda user: {
+        "ok": True, "streak": 9, "bait_reels": 5, "gained": 100,
+        "streak_saved": True, "tank_tier": cardlib.STREAK_SAVE_TIER,
+        "streak_save_age": 0})
+    monkeypatch.setattr(cardlib, "db_next_daily_reset", lambda: 0)
+    ctx = types.SimpleNamespace(author=types.SimpleNamespace(id=OWNER),
+                                defer=AsyncMock(),
+                                followup=types.SimpleNamespace(send=AsyncMock()))
+    await cmd.Cards.bait.callback(cmd.Cards.__new__(cmd.Cards), ctx)
+    footer = ctx.followup.send.call_args.kwargs["embed"].footer.text
+    assert footer == (f"Max Streak (saved), Streak save 0/1 "
+                      f"(back in {cardlib.STREAK_SAVE_DAYS} days)")
+
+
 def test_each_failure_has_its_own_words():
     assert cmd._failure_text("render") == ctext.render_failed()
     assert cmd._failure_text("failed") == ctext.reel_failed()
