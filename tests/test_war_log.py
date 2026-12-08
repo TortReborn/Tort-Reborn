@@ -189,7 +189,7 @@ def test_the_footer_names_who_warred_and_the_tower_it_was():
     summary = war_log.WarSummary(difficulty=1900, attack_speed=0.5, health=2_280_000,
                                  warrers=1, participants=["NinjaBR_"], defender_hq=False)
 
-    assert war_log.war_footer(summary) == "Warred by NinjaBR_\n1.9k tower · 0.50x · 2.3M HP"
+    assert war_log.war_footer(summary) == "Fought by NinjaBR_\n1.9k tower · 0.50x · 2.3M HP"
 
 
 def test_warrers_without_verge_are_counted_not_named():
@@ -197,4 +197,4 @@ def test_warrers_without_verge_are_counted_not_named():
                                  warrers=5, participants=["Kenji121", "tls123"], defender_hq=True)
 
     assert war_log.war_footer(summary) == (
-        "Warred by Kenji121, tls123 +3 more\nHQ · 57k tower · 4.70x · 12.1M HP")
+        "Fought by Kenji121, tls123 +3 more\nHQ · 57k tower · 4.70x · 12.1M HP")

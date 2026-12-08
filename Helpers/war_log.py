@@ -164,7 +164,7 @@ def war_footer(summary: WarSummary) -> str:
              f"{_thousands(summary.health)} HP"]
     if summary.defender_hq:
         tower.insert(0, "HQ")
-    return f"Warred by {named}\n" + " · ".join(tower)
+    return f"Fought by {named}\n" + " · ".join(tower)
 
 
 def sweep_outcome(war_ended_at_ms: int, exchanged_at, territory_info: dict | None):
