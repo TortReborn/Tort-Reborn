@@ -972,9 +972,10 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
 
     monkeypatch.setattr(cardlib, "db_get_ranks", lambda ids: {})
     drawn = []
+    heads = []
     monkeypatch.setattr(cmd.panels, "table_file",
                         lambda stem, title, stats, cols, rows, *a, **k:
-                        drawn.append(rows) or "image")
+                        drawn.append(rows) or heads.append(stats) or "image")
 
     ctx = types.SimpleNamespace(
         defer=noop, guild=None, author=types.SimpleNamespace(id=4),
@@ -985,7 +986,8 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
     # Medals follow the place, so both players sharing second get silver.
     assert [row[0][1] for row in drawn[0]][:3] == [
         cmd.panels.MEDALS[1], cmd.panels.MEDALS[2], cmd.panels.MEDALS[2]]
-    assert sent[0]["content"] == "You are #4 on 5 Rating"
+    assert sent[0]["content"] == "You're #4 with 5 Rating"
+    assert heads[0] == [("#4", "Your rank"), ("5", "Your rating")]
     assert len(scans) == 1
 
 

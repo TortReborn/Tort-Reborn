@@ -2207,7 +2207,7 @@ class Cards(commands.Cog):
                                             cardlib.STANDINGS_TTL)
         place = cardlib.standing_rank(ctx.author.id, owned, standings)
         # The tier badge names the tank on the image; the alt text says it.
-        subtitle = f"Rank: {place}" if place else "Unranked"
+        subtitle = f"Rank: #{place}" if place else "Rank: Unranked"
 
         image = await asyncio.to_thread(
             panels.render_profile,
@@ -2334,11 +2334,13 @@ class Cards(commands.Cog):
                 str(limited) if limited else "-",
                 f"{r['copies']:,}"])
 
-        stats = [(str(len(standings)), "Tanks")]
+        # An empty tank is not on the board; say so, as the profile does.
+        stats = [("Unranked", "Your rank")]
         content = ""
         if mine:
-            stats.append((f"#{mine['rank']} on {mine['rating']:,}", "You"))
-            content = f"You are #{mine['rank']} on {mine['rating']:,} Rating"
+            stats = [(f"#{mine['rank']}", "Your rank"),
+                      (f"{mine['rating']:,}", "Your rating")]
+            content = f"You're #{mine['rank']} with {mine['rating']:,} Rating"
         await _send_table(ctx, "leaderboard", "Top tanks", stats,
                           LEADERBOARD_COLS, rows, content=content,
                           per_page=LEADERBOARD_SIZE)

@@ -356,7 +356,10 @@ def render_profile(title: str, subtitle: str, tiles: list[tuple[str, str]],
     tiles_top = 100
     wish_top = tiles_top + tile_rows * (TILE_H + TILE_GAP) + 10
     cells = max(slots, len(wishes), 1)
-    height = wish_top + 36 + _grid_height(cells) + base.FOOT_H + 10
+    grid_bottom = wish_top + 36 + _grid_height(cells)
+    # With no footer line (a maxed tank), the bottom margin matches the sides:
+    # LEFT from the outer edge, border included.
+    height = grid_bottom + (base.FOOT_H + 10 if note else LEFT)
     sheet, draw = look.panel(height, keep_out=[(0, 100),
                                                (wish_top - 4, wish_top + 30)])
 
@@ -365,7 +368,12 @@ def render_profile(title: str, subtitle: str, tiles: list[tuple[str, str]],
                                         base.WIDTH - 76 - look.gauge_room,
                                         min_size=20)
     draw.text((LEFT, 26), title.upper(), font=title_font, fill=ACCENT)
-    draw.text((LEFT, 62), subtitle, font=_font(20, label=True), fill=WHITE)
+    # "Label: value" reads like the stat line on the other screens: the label
+    # in yellow, the value in white.
+    label, sep, value = subtitle.partition(": ")
+    runs = ([(label + sep, ACCENT, 0), (value, WHITE, 0)] if sep
+            else [(subtitle, WHITE, 0)])
+    base._runs(draw, runs, LEFT, 62, _font(20, label=True))
 
     width = tile_width(look)
     for i, (label, value) in enumerate(tiles):
