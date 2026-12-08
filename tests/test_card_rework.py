@@ -971,6 +971,7 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
         sent.append(kwargs)
 
     monkeypatch.setattr(cardlib, "db_get_ranks", lambda ids: {})
+    monkeypatch.setattr(cardlib, "db_get_igns", lambda ids: {4: "Fishy"})
     drawn = []
     heads = []
     monkeypatch.setattr(cmd.panels, "table_file",
@@ -983,6 +984,9 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
         followup=types.SimpleNamespace(send=send))
     await cmd.Cards.tank_leaderboard.callback(cmd.Cards.__new__(cmd.Cards), ctx)
     assert [row[0][0] for row in drawn[0]] == ["1", "2", "2", "4"]
+    # Uncached holders fall back to their linked IGN, then to the bare id.
+    assert drawn[0][3][1][0] == "Fishy (you)"
+    assert drawn[0][0][1][0] == "User 1"
     # Medals follow the place, so both players sharing second get silver.
     assert [row[0][1] for row in drawn[0]][:3] == [
         cmd.panels.MEDALS[1], cmd.panels.MEDALS[2], cmd.panels.MEDALS[2]]

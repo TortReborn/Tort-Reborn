@@ -745,6 +745,21 @@ def db_get_ranks(user_ids: list[int]) -> dict[int, str]:
         db.close()
 
 
+def db_get_igns(user_ids: list[int]) -> dict[int, str]:
+    """Discord id -> linked Minecraft name, for the ids that are linked."""
+    if not user_ids:
+        return {}
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute(
+            'SELECT discord_id, ign FROM discord_links WHERE discord_id = ANY(%s)',
+            (list(user_ids),))
+        return {int(uid): ign for uid, ign in db.cursor.fetchall()}
+    finally:
+        db.close()
+
+
 def db_get_balance(user_id: int) -> int:
     return db_get_wallet(user_id)["total_reels"]
 

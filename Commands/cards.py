@@ -153,12 +153,23 @@ def _wish_rows(wishes: list) -> list:
     return rows
 
 
-def _display_name(ctx, user_id: int) -> str:
+def _display_name(ctx, user_id: int, igns: dict | None = None) -> str:
     """A name to draw. Images cannot carry mentions, so fall back to the
-    cached user, then to the bare id."""
+    cached user, then to the linked IGN, then to the bare id."""
     member = ctx.guild.get_member(user_id) if ctx.guild else None
     user = member or ctx.bot.get_user(user_id)
-    return user.display_name if user else f"User {user_id}"
+    if user:
+        return user.display_name
+    return (igns or {}).get(user_id) or f"User {user_id}"
+
+
+async def _uncached_igns(ctx, user_ids) -> dict[int, str]:
+    """Linked IGNs for the ids the bot cannot name from its cache."""
+    missing = [u for u in user_ids
+               if not ((ctx.guild and ctx.guild.get_member(u)) or ctx.bot.get_user(u))]
+    if not missing:
+        return {}
+    return await asyncio.to_thread(cardlib.db_get_igns, missing)
 
 
 def _stars(n: int) -> str:
@@ -538,7 +549,8 @@ class SetPickView(discord.ui.View):
     """
 
     def __init__(self, owner_id: int, target: discord.abc.User, progress: list,
-                 owned: set, landing_png: bytes, landing_content: str):
+                 owned: set, landing_png: bytes, landing_content: str,
+                 landing_alt: str | None = None):
         super().__init__(timeout=300)
         self.owner_id = owner_id
         self.target = target
@@ -546,6 +558,7 @@ class SetPickView(discord.ui.View):
         self.owned = owned
         self.landing_png = landing_png
         self.landing_content = landing_content
+        self.landing_alt = landing_alt
         self.message = None
         self.pick.options = [discord.SelectOption(
             label="Sets", value=LANDING, description="Back to every set",
@@ -581,7 +594,7 @@ class SetPickView(discord.ui.View):
             # attachments=[] drops the spread image the set page attached.
             return await interaction.response.edit_message(
                 content=self.landing_content, embed=None,
-                file=panels.as_file(self.landing_png, "sets"),
+                file=panels.as_file(self.landing_png, "sets", self.landing_alt),
                 attachments=[], view=self)
         await interaction.response.defer()
         p = self.progress[select.values[0]]
@@ -2019,6 +2032,7 @@ class Cards(commands.Cog):
 
         owned = await asyncio.to_thread(cardlib.db_get_collection, target.id)
         rating = cardlib.collection_rating(owned)
+        everything = owned
         if tier:
             members = await asyncio.to_thread(
                 cardlib.db_get_member_cards,
@@ -2072,8 +2086,8 @@ class Cards(commands.Cog):
                   else len(cs["cards"]))
         standings = await asyncio.to_thread(cardlib.db_standings,
                                             cardlib.STANDINGS_TTL)
-        place = next((r["rank"] for r in standings if r["user"] == target.id),
-                     None)
+        # The live collection places the user, so the place matches the Rating.
+        place = cardlib.standing_rank(target.id, everything, standings)
 
         what = f"{_tier_label(tier)} Cards" if tier else "Cards"
         stats = [(f"{have}/{of}", what)]
@@ -2147,10 +2161,12 @@ class Cards(commands.Cog):
                 per_page=max(1, len(rows)))))
         content = f"{done}/{len(progress)} sets complete" + (
             f", +{earned} Rating" if earned else "")
+        alt = panels.table_alt(title, stats, SET_COLS, rows, 0,
+                               max(1, len(rows)))
         view = SetPickView(ctx.author.id, target, progress, set(owned), png,
-                           content)
+                           content, alt)
         view.message = await ctx.followup.send(
-            content=content, file=panels.as_file(png, "sets"), view=view)
+            content=content, file=panels.as_file(png, "sets", alt), view=view)
 
     # ── /tank profile ────────────────────────────────────────────────────────
 
@@ -2223,7 +2239,7 @@ class Cards(commands.Cog):
             f"{ctx.author.display_name}'s tank, {spec['name']} (Tier {tier}), "
             f"{subtitle}",
             [(v, label) for label, v in tiles],
-            [panels.wish_alt(f"Wishes", [], _wish_rows(wishes), spec["wishes"])])
+            [panels.wish_alt("Wishes", [], _wish_rows(wishes), spec["wishes"])])
         await ctx.followup.send(content=content,
                                 file=panels.as_file(png, "profile", alt))
 
@@ -2318,9 +2334,10 @@ class Cards(commands.Cog):
 
         ranks = await asyncio.to_thread(cardlib.db_get_ranks,
                                         [r["user"] for r in standings])
+        igns = await _uncached_igns(ctx, [r["user"] for r in standings])
         rows = []
         for r in standings:
-            name = _display_name(ctx, r["user"])
+            name = _display_name(ctx, r["user"], igns)
             limited = r.get("limited", 0)
             color = panels.rank_text_color(ranks.get(r["user"]))
             rows.append([
@@ -2675,9 +2692,10 @@ class Cards(commands.Cog):
         ranks = await asyncio.to_thread(cardlib.db_get_ranks,
                                         [o["user"] for o in shown])
         places = _places(shown, lambda o: (o["copies"], o["best"]))
+        igns = await _uncached_igns(ctx, [o["user"] for o in shown])
         rows = []
         for place, o in zip(places, shown):
-            name = _display_name(ctx, o["user"])
+            name = _display_name(ctx, o["user"], igns)
             rows.append([
                 (str(place), panels.MEDALS.get(place, panels.WHITE)),
                 (f"{name} (you)" if o["user"] == ctx.author.id else name,
@@ -2726,6 +2744,9 @@ class Cards(commands.Cog):
         have = sum(1 for e in entries if e["slug"] in owned)
         members = sum(1 for e in entries if e.get("member"))
 
+        igns = await _uncached_igns(
+            ctx, {e["owner"] for e in entries
+                  if e.get("member") and e["minted"] and not e["retired"]})
         rows = []
         for e in entries:
             status = ""
@@ -2733,11 +2754,11 @@ class Cards(commands.Cog):
                 if e["retired"]:
                     status = "Retired"
                 elif e["minted"]:
-                    status = f"Held by {_display_name(ctx, e['owner'])}"
+                    status = f"Held by {_display_name(ctx, e['owner'], igns)}"
                 else:
                     status = "Unminted"
-            tier = cardlist.display_tier(e)
-            rows.append([tier, (e["name"], panels.tier_color(tier)),
+            row_tier = cardlist.display_tier(e)
+            rows.append([row_tier, (e["name"], panels.tier_color(row_tier)),
                          e["slug"] in owned, (status, panels.DIM)])
 
         stats = [(str(len(entries)), "Cards"), (str(have), "Owned")]
