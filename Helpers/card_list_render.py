@@ -230,31 +230,38 @@ def _draw_row(sheet: Image.Image, draw: ImageDraw.ImageDraw, stack: Stack,
 STAT_GAP = 18
 
 
-# A "Label: value" line pairs the two faces: the label in 5x5 (yellow), the
-# value in the game font (white), sized together and sharing one baseline.
-LABEL_VALUE_SIZES = ((20, 22), (18, 20), (16, 18))
-STAT_BASELINE = 84
+# A "Label: value" line is one run of text, so it takes one face: the game
+# font, the label in yellow and the value in white. 5x5 is kept for labels
+# that stand alone (tile labels, column headers).
+LABEL_VALUE_SIZES = (22, 20, 18)
+STAT_BASELINE = 89   # centred between the title and what sits below (104)
+
+
+def ink_left(text: str, font) -> int:
+    """How far the first glyph's ink starts right of where it is drawn, so
+    lines in different fonts and sizes can share one left edge."""
+    box = font.getmask(text).getbbox()
+    return box[0] if box else 0
 
 
 def label_line(draw: ImageDraw.ImageDraw, pairs: list[tuple[str, str]], x: int,
                baseline: int, right: int, gap: int = STAT_GAP):
     """Draw (label, value) pairs; an empty label draws the value alone. A long
-    line steps both faces down together rather than running past right."""
-    def parts(label_size, value_size):
-        lf = PlayerCanvas._font(FONT_LABEL, label_size)
-        vf = PlayerCanvas._font(FONT_NAME, value_size)
-        out = []
+    line steps down a size rather than running past right."""
+    for size in LABEL_VALUE_SIZES:
+        font = PlayerCanvas._font(FONT_NAME, size)
+        runs = []
         for label, value in pairs:
             if label:
-                out.append((f"{label}: ", ACCENT, lf, 0))
-            out.append((value, WHITE, vf, gap))
-        return out
-    for sizes in LABEL_VALUE_SIZES:
-        runs = parts(*sizes)
-        width = sum(draw.textlength(t, font=f) + g for t, _, f, g in runs) - gap
+                runs.append((f"{label}: ", ACCENT, 0))
+            runs.append((value, WHITE, gap))
+        width = sum(draw.textlength(t, font=font) + g for t, _, g in runs) - gap
         if x + width <= right:
             break
-    for text, color, font, g in runs:
+    if not runs:
+        return
+    x -= ink_left(runs[0][0], font)
+    for text, color, g in runs:
         draw.text((x, baseline), text, font=font, fill=color, anchor="ls")
         x += draw.textlength(text, font=font) + g
 
@@ -285,14 +292,14 @@ def draw_title(draw: ImageDraw.ImageDraw, title: str, x: int, right: int,
     if name:
         font = PlayerCanvas._fit_font(title, draw, FONT_NAME, TITLE_NAME_SIZE,
                                       right - x, min_size=22)
-        draw.text((x, TITLE_BASELINE), title, font=font, fill=ACCENT,
-                  anchor="ls")
+        draw.text((x - ink_left(title, font), TITLE_BASELINE), title,
+                  font=font, fill=ACCENT, anchor="ls")
         return
     font = PlayerCanvas._fit_font(title.upper(), draw, FONT_LABEL, 28,
                                   right - x, min_size=20)
     # 5x5's capitals sit on the same centre line as the game font's.
-    draw.text((x, TITLE_BASELINE - 5), title.upper(), font=font, fill=ACCENT,
-              anchor="ls")
+    draw.text((x - ink_left(title.upper(), font), TITLE_BASELINE - 5),
+              title.upper(), font=font, fill=ACCENT, anchor="ls")
 
 
 def _draw_head(sheet: Image.Image, draw: ImageDraw.ImageDraw, title: str,

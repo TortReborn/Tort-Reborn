@@ -34,7 +34,7 @@ STAR_SCALE = base.STAR_SCALE
 class Col:
     """One table column. `kind` decides how a cell's value is drawn:
 
-    text   str, or (str, colour)
+    text   str, (str, colour), or [(str, colour), ...] runs (left anchors)
     badge  a display tier, drawn as the rarity badge
     bar    (owned, total), drawn as a progress bar `width` wide
     check  truthy draws a tick
@@ -84,6 +84,18 @@ def _font(size: int, label: bool = False):
 
 
 def _text(draw, x, y, value, col: Col):
+    """value is text, (text, colour), or a list of (text, colour) runs read
+    left to right, which shrink together to fit the column."""
+    if isinstance(value, list):
+        whole = "".join(t for t, _ in value)
+        font = (PlayerCanvas._fit_font(whole, draw, base.FONT_NAME, NAME_SIZE,
+                                       col.width, min_size=14)
+                if col.width else _font(NAME_SIZE))
+        for text, color in value:
+            draw.text((x, y + base.TEXT_DY), text, font=font, fill=color,
+                      anchor=col.anchor)
+            x += draw.textlength(text, font=font)
+        return
     text, color = value if isinstance(value, tuple) else (value, WHITE)
     text = str(text)
     font = (PlayerCanvas._fit_font(text, draw, base.FONT_NAME, NAME_SIZE,
@@ -429,7 +441,7 @@ def render_profile(title: str, subtitle: str, tiles: list[tuple[str, str]],
     """The profile shows only the wishes made; /wish list shows open slots.
     With no wishes the section is left out."""
     tile_rows = (len(tiles) + TILE_COLS - 1) // TILE_COLS
-    tiles_top = 100
+    tiles_top = 104   # level with the wish grid's top on /wish list
     tiles_bottom = tiles_top + tile_rows * (TILE_H + TILE_GAP) - TILE_GAP
     wish_top = tiles_bottom + 10 + TILE_GAP
     cells = len(wishes)
@@ -443,8 +455,8 @@ def render_profile(title: str, subtitle: str, tiles: list[tuple[str, str]],
     # A long name shrinks rather than running into the tier badge.
     base.draw_title(draw, title, LEFT, base.WIDTH - LEFT - look.gauge_room,
                     name=True)
-    # "Label: value" reads like the stat line on the other screens: a 5x5
-    # label in yellow, the value in the game font in white.
+    # "Label: value" reads like the stat line on the other screens: one font
+    # and size, the label in yellow and the value in white.
     label, sep, value = subtitle.partition(": ")
     base.label_line(draw, [(label, value)] if sep else [("", subtitle)], LEFT,
                     base.STAT_BASELINE, base.WIDTH - LEFT)
@@ -484,6 +496,53 @@ def render_wishes(title: str, stats: list[tuple[str, str]], wishes: list[list],
     return sheet
 
 
+# ── set page ──────────────────────────────────────────────────────────────────
+
+SET_CARD_GAP = 10
+SET_DESC_BASELINE = 124
+SET_CARDS_TOP = 146
+
+
+def _set_card(card: dict, owned: set) -> Image.Image:
+    badge = card.get("rank") if card.get("member") else None
+    img = card_render.render_card(card["name"], card["tier"], card.get("slug", ""),
+                                  card.get("image_url", ""), badge=badge)
+    w = int(card_render.W * card_render.SPREAD_SCALE)
+    h = int(card_render.H * card_render.SPREAD_SCALE)
+    img = img.resize((w, h), Image.LANCZOS)
+    return img if card.get("slug") in owned else card_render.dim_card(img)
+
+
+def render_set(name: str, description: str, stats: list[tuple[str, str]],
+               cards: list[dict], owned: set) -> Image.Image:
+    """One card set: its name, progress and reward, a line saying what it
+    is, then every card in it, five to a row, the missing ones dimmed."""
+    w = int(card_render.W * card_render.SPREAD_SCALE)
+    h = int(card_render.H * card_render.SPREAD_SCALE)
+    cols = min(card_render.SPREAD_COLS, max(1, len(cards)))
+    rows = (len(cards) + cols - 1) // cols
+    height = SET_CARDS_TOP + rows * h + (rows - 1) * SET_CARD_GAP + LEFT
+    sheet, draw = base._panel(height)
+    base.draw_title(draw, name, LEFT, RIGHT, name=True)
+    base.label_line(draw, stats, LEFT, base.STAT_BASELINE, RIGHT)
+    if description:
+        font = PlayerCanvas._fit_font(description, draw, base.FONT_NAME,
+                                      NOTE_SIZE, RIGHT - LEFT, min_size=16)
+        draw.text((LEFT - base.ink_left(description, font), SET_DESC_BASELINE),
+                  description, font=font, fill=DIM, anchor="ls")
+    # Each row is centred, so a short last row sits under the middle.
+    for r in range(rows):
+        row = cards[r * cols:(r + 1) * cols]
+        span = len(row) * w + (len(row) - 1) * SET_CARD_GAP
+        x = (base.WIDTH - span) // 2
+        y = SET_CARDS_TOP + r * (h + SET_CARD_GAP)
+        for card in row:
+            img = _set_card(card, owned)
+            sheet.paste(img, (x, y), img)
+            x += w + SET_CARD_GAP
+    return sheet
+
+
 # ── alt text ──────────────────────────────────────────────────────────────────
 # Discord reads an attachment's description to screen readers, so every image
 # says in words what it shows. Discord caps a description at 1024 characters.
@@ -492,6 +551,8 @@ ALT_MAX = 1024
 
 
 def _cell_text(value) -> str:
+    if isinstance(value, list):
+        return "".join(t for t, _ in value)
     if isinstance(value, tuple):
         value = value[0]
     return "" if value is None or isinstance(value, bool) else str(value)

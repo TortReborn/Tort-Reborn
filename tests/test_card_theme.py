@@ -206,3 +206,18 @@ def test_the_upgrade_note_names_the_tier_in_yellow_and_caps_the_pearls():
     assert ("22,000/22,000", base.ACCENT) in runs          # ready: yellow
     short = panels.upgrade_note("Deep Sea", 21999, 22000)
     assert ("21,999/22,000", base.WHITE) in short
+
+
+def test_a_set_page_draws_every_card_and_says_what_is_missing():
+    cs = cardlib.load_card_set()
+    s = next(x for x in cs["sets"] if len(x["slugs"]) == 7)
+    cards = [cardlib.get_card(x) for x in s["slugs"]]
+    owned = set(s["slugs"][1:])
+    img = panels.render_set(s["name"], s["description"],
+                            [("Owned", "6/7"), ("Reward", "+1 Rating")], cards,
+                            owned)
+    w = int(card_render.W * card_render.SPREAD_SCALE)
+    h = int(card_render.H * card_render.SPREAD_SCALE)
+    assert img.width == base.WIDTH
+    # Two rows of cards (five, then two) and a side-margin bottom.
+    assert img.height == panels.SET_CARDS_TOP + 2 * h + panels.SET_CARD_GAP + panels.LEFT

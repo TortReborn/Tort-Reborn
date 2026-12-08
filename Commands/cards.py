@@ -112,10 +112,11 @@ def _places(rows: list, key) -> list[int]:
             place = i + 1
         places.append(place)
     return places
+# A Limited card's holder follows its name ("Viola, Held by Thundderr"), so
+# the plain cards that make up most of the list carry no empty column.
 POOL_COLS = [_Col("RARITY", cardlist.BADGE_X, kind="badge"),
-             _Col("CARD", cardlist.NAME_X, width=420),
-             _Col("OWNED", 680, kind="check"),
-             _Col("STATUS", 740, width=222)]
+             _Col("CARD", cardlist.NAME_X, width=640),
+             _Col("OWNED", 900, kind="check")]
 
 
 def _notice(text: str) -> discord.Embed:
@@ -604,23 +605,23 @@ class SetPickView(discord.ui.View):
         p = self.progress[select.values[0]]
         s = p["set"]
         cards = [cardlib.get_card(x) for x in s["slugs"]]
-        file = await asyncio.to_thread(spread_file, cards, self.owned)
-        embed = discord.Embed(
-            title=s["name"],
-            description=s["description"],
-            color=_card_color(cards[0]))
-        embed.set_image(url=f"attachment://{file.filename}")
-        who = "You" if self.target.id == self.owner_id else discord.utils.escape_markdown(self.target.display_name)
+        stats = [("Owned", f"{p['owned']}/{p['total']}"),
+                 ("Reward", f"+{s['pearls']:,} Pearls, "
+                            f"+{cardlib.set_rating(s)} Rating")]
+        png = await asyncio.to_thread(
+            lambda: panels.to_png(panels.render_set(
+                s["name"], s["description"], stats, cards, self.owned)))
+        # The image dims what is missing; the words name it.
+        who = "You" if self.target.id == self.owner_id else self.target.display_name
         if p["complete"]:
             state = f"{who}: complete"
         else:
             names = ", ".join(cardlib.get_card(x)["name"] for x in p["missing"])
             state = f"{who}: missing {names}"
-        embed.add_field(name=f"{p['owned']}/{p['total']}", value=state, inline=False)
-        embed.set_footer(text=f"+{s['pearls']:,} Pearls, "
-                              f"+{cardlib.set_rating(s)} Rating")
+        alt = panels.alt_text(s["name"], stats, [s["description"], state])
         await interaction.edit_original_response(
-            content=None, embed=embed, file=file, attachments=[], view=self)
+            content=discord.utils.escape_markdown(state), embed=None,
+            file=panels.as_file(png, "set", alt), attachments=[], view=self)
 
 
 def _credit(card: dict, *bits) -> str:
@@ -2097,14 +2098,14 @@ class Cards(commands.Cog):
         stats = [(f"{have}/{of}", what)]
         if limited:
             stats.append((str(limited), ctext.LIMITED))
-        stats += [(str(total_copies), "copies"),
+        stats += [(str(total_copies), "Copies"),
                  (f"{rating:,} (#{place})" if place else f"{rating:,}",
                   "Rating")]
         if mine:
             stats.append((f"{wallet['pearls']:,}", "Pearls"))
         else:
             spares = sum(e["total"] - 1 for _, e in rows if e["total"] > 1)
-            stats.append((str(spares), ctext.plural(spares, "spare")))
+            stats.append((str(spares), ctext.plural(spares, "Spare")))
 
         stacks = cardlist.build_stacks(rows, sort)
         tank_tier = (wallet["tank_tier"] if mine else
@@ -2764,10 +2765,12 @@ class Cards(commands.Cog):
                     status = "Retired"
                 elif e["minted"]:
                     status = f"Held by {names[e['owner']]}"
-                # An unminted card has no holder; the blank says so.
+                # An unminted card has no holder; nothing follows its name.
             row_tier = cardlist.display_tier(e)
-            rows.append([row_tier, (e["name"], panels.tier_color(row_tier)),
-                         e["slug"] in owned, (status, panels.DIM)])
+            name = [(e["name"], panels.tier_color(row_tier))]
+            if status:
+                name.append((f", {status}", panels.DIM))
+            rows.append([row_tier, name, e["slug"] in owned])
 
         stats = [(str(len(entries)), "Cards"), (str(have), "Owned")]
         if members:
