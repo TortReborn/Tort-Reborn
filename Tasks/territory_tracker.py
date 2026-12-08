@@ -14,7 +14,7 @@ from discord.ext import tasks, commands
 from Helpers.mentions import role_ping
 from Helpers.logger import log, INFO, ERROR
 from Helpers.database import DB
-from Helpers.war_log import confirm_captures, sweep_pending
+from Helpers.war_log import confirm_captures, sweep_pending, war_footer
 from Helpers.variables import (
     SPEARHEAD_ROLE_ID,
     TERRITORY_TRACKER_CHANNEL_ID,
@@ -513,9 +513,10 @@ class TerritoryTracker(commands.Cog):
                         owner_changes[terr] = change_data
 
             # Persist exchanges to territory_exchanges table
+            wars_won = {}
             if all_owner_changes:
                 await asyncio.to_thread(save_territory_exchanges, all_owner_changes)
-                await asyncio.to_thread(confirm_captures, all_owner_changes, old_data)
+                wars_won = await asyncio.to_thread(confirm_captures, all_owner_changes, old_data)
 
             if time.monotonic() - self.last_war_sweep >= WAR_SWEEP_SECONDS:
                 self.last_war_sweep = time.monotonic()
@@ -609,6 +610,9 @@ class TerritoryTracker(commands.Cog):
                     ),
                     inline=True
                 )
+
+                if terr in wars_won:
+                    embed.set_footer(text=war_footer(wars_won[terr]))
 
                 await channel.send(embed=embed)
 

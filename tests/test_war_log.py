@@ -32,9 +32,10 @@ def _terr(owner, acquired, hq=False):
 
 
 class FakeCursor:
-    def __init__(self, rows, updates):
+    def __init__(self, rows, updates, returning):
         self.rows = list(rows)
         self.updates = updates
+        self.returning = list(returning)
         self.calls = []
         self.rowcount = 0
 
@@ -43,13 +44,16 @@ class FakeCursor:
         self.calls.append((statement, params))
         self.rowcount = self.updates if statement.startswith("UPDATE") else 0
 
+    def fetchone(self):
+        return self.returning.pop(0) if self.returning else None
+
     def fetchall(self):
         return self.rows
 
 
 class FakeDB:
-    def __init__(self, rows=(), updates=1):
-        self.cursor = FakeCursor(rows, updates)
+    def __init__(self, rows=(), updates=1, returning=()):
+        self.cursor = FakeCursor(rows, updates, returning)
         self.connection = type("Conn", (), {"commit": lambda self: None})()
         self.closed = False
 
@@ -64,9 +68,9 @@ class FakeDB:
 def fake_db(monkeypatch):
     created = []
 
-    def factory(rows=(), updates=1):
+    def factory(rows=(), updates=1, returning=()):
         def make():
-            db = FakeDB(rows, updates)
+            db = FakeDB(rows, updates, returning)
             created.append(db)
             return db
         monkeypatch.setattr(war_log, "DB", make)
@@ -111,10 +115,12 @@ def test_the_capture_window_allows_lag_but_not_a_later_war():
 
 
 def test_confirming_a_capture_matches_on_territory_prefix_and_window(fake_db):
-    created = fake_db()
+    created = fake_db(returning=[("11111111-1111-1111-1111-111111111111", 1300, 0.5, 390000, 2, False)],
+                      rows=[("Kenji121",)])
     changes = {"Big Mushroom Cave": _change("Shades", "Mood", "The Aquarium", "2026-12-08T22:57:47Z")}
 
-    assert war_log.confirm_captures(changes, {}) == 1
+    summary = war_log.confirm_captures(changes, {})["Big Mushroom Cave"]
+    assert summary.participants == ["Kenji121"] and summary.warrers == 2
 
     statement, params = created[0].cursor.calls[0]
     captured_ms = _ms(_utc(22, 57, 47))
@@ -177,3 +183,18 @@ def test_the_sweep_credits_the_defender_from_the_exchange(fake_db):
 
     update, params = created[0].cursor.calls[1]
     assert params == ("won", _utc(22, 57, 47), "Shades", "11111111-1111-1111-1111-111111111111")
+
+
+def test_the_footer_names_who_warred_and_the_tower_it_was():
+    summary = war_log.WarSummary(difficulty=1900, attack_speed=0.5, health=2_280_000,
+                                 warrers=1, participants=["NinjaBR_"], defender_hq=False)
+
+    assert war_log.war_footer(summary) == "Warred by NinjaBR_\n1.9k tower · 0.50x · 2.3M HP"
+
+
+def test_warrers_without_verge_are_counted_not_named():
+    summary = war_log.WarSummary(difficulty=57_000, attack_speed=4.7, health=12_100_000,
+                                 warrers=5, participants=["Kenji121", "tls123"], defender_hq=True)
+
+    assert war_log.war_footer(summary) == (
+        "Warred by Kenji121, tls123 +3 more\nHQ · 57k tower · 4.70x · 12.1M HP")

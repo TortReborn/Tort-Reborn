@@ -24,6 +24,16 @@ SWEEP_GRACE_MS = 600_000
 
 
 @dataclass
+class WarSummary:
+    difficulty: int
+    attack_speed: float
+    health: int
+    warrers: int
+    participants: list
+    defender_hq: bool
+
+
+@dataclass
 class WarCapture:
     territory: str
     defender_guild: str
@@ -71,13 +81,13 @@ def capture_matches_war(captured_at: datetime.datetime, ended_at_ms: int) -> boo
     return captured_ms - CAPTURE_LAG_MS <= ended_at_ms <= captured_ms + CAPTURE_SKEW_MS
 
 
-def confirm_captures(owner_changes: dict, previous: dict) -> int:
+def confirm_captures(owner_changes: dict, previous: dict) -> dict:
     captures = captures_from_changes(owner_changes, previous)
     if not captures:
-        return 0
+        return {}
 
     db = None
-    confirmed = 0
+    won = {}
     try:
         db = DB()
         db.connect()
@@ -98,16 +108,32 @@ def confirm_captures(owner_changes: dict, previous: dict) -> int:
                     ORDER BY abs(ended_at - %s)
                     LIMIT 1
                 )
+                RETURNING id::text, initial_damage_low, initial_attack_speed, initial_health,
+                          warrers, defender_hq
             """, (
                 capture.captured_at, capture.defender_guild, capture.defender_hq,
                 capture.territory, capture.defender_prefix,
                 captured_ms - CAPTURE_LAG_MS, captured_ms + CAPTURE_SKEW_MS,
                 captured_ms,
             ))
-            if db.cursor.rowcount:
-                confirmed += db.cursor.rowcount
-                log(INFO, f"War on {capture.territory} vs {capture.defender_guild} won",
-                    context="war_log")
+            row = db.cursor.fetchone()
+            if not row:
+                continue
+            war_id, difficulty, attack_speed, health, warrers, defender_hq = row
+            db.cursor.execute(
+                "SELECT reporter_ign FROM guild_war_reports WHERE war_id = %s::uuid"
+                " ORDER BY received_at", (war_id,))
+            participants = [ign for (ign,) in db.cursor.fetchall()]
+            won[capture.territory] = WarSummary(
+                difficulty=int(difficulty),
+                attack_speed=float(attack_speed),
+                health=int(health),
+                warrers=max(warrers or 0, len(participants)),
+                participants=participants,
+                defender_hq=bool(defender_hq),
+            )
+            log(INFO, f"War on {capture.territory} vs {capture.defender_guild} won",
+                context="war_log")
         db.connection.commit()
     except Exception as e:
         log(ERROR, f"Failed to confirm war captures: {e}", context="war_log")
@@ -117,7 +143,28 @@ def confirm_captures(owner_changes: dict, previous: dict) -> int:
                 db.close()
             except Exception:
                 pass
-    return confirmed
+    return won
+
+
+def _thousands(value: int) -> str:
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M".replace(".0M", "M")
+    if value >= 10_000:
+        return f"{round(value / 1000)}k"
+    return f"{value / 1000:.1f}k".replace(".0k", "k")
+
+
+def war_footer(summary: WarSummary) -> str:
+    named = ", ".join(summary.participants)
+    unnamed = summary.warrers - len(summary.participants)
+    if unnamed > 0:
+        named = f"{named} +{unnamed} more" if named else f"{unnamed} warrers"
+    tower = [f"{_thousands(summary.difficulty)} tower",
+             f"{summary.attack_speed:.2f}x",
+             f"{_thousands(summary.health)} HP"]
+    if summary.defender_hq:
+        tower.insert(0, "HQ")
+    return f"Warred by {named}\n" + " · ".join(tower)
 
 
 def sweep_outcome(war_ended_at_ms: int, exchanged_at, territory_info: dict | None):
