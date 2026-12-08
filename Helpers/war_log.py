@@ -1,20 +1,15 @@
-"""Resolves logged guild wars into won or lost once territory ownership moves.
+"""Resolves wars the Verge client logged against who ends up owning the territory.
 
-The Verge client can only read the tower boss bar, which tags the defender by
-prefix, so every war lands as 'pending' with no guild name. A capture by The
-Aquarium within minutes of a war ending is that war's result, and the exchange
-supplies what the client cannot see: the defender's full name and whether the
-territory was their headquarters.
-
-Captures are confirmed as the tracker sees them. The sweep is the catch-up for
-wars whose capture the bot never saw live, and the only way a loss is ever
-recorded - losing a war changes nothing about who owns the territory.
+A war report only carries the defender's prefix off the tower boss bar, so the
+territory exchange is what supplies the guild name and the headquarters flag.
+Losing a war changes no ownership, so a loss only ever comes from the sweep.
 """
 
 import datetime
 from dataclasses import dataclass
 
 from Helpers.database import DB
+from Helpers.functions import format_number
 from Helpers.logger import ERROR, INFO, log
 
 TAQ_GUILD_NAME = "The Aquarium"
@@ -29,7 +24,7 @@ class WarSummary:
     attack_speed: float
     health: int
     warrers: int
-    participants: list
+    participants: list[str]
     defender_hq: bool
 
 
@@ -146,28 +141,20 @@ def confirm_captures(owner_changes: dict, previous: dict) -> dict:
     return won
 
 
-def _thousands(value: int) -> str:
-    if value >= 1_000_000:
-        return f"{value / 1_000_000:.1f}M".replace(".0M", "M")
-    if value >= 10_000:
-        return f"{round(value / 1000)}k"
-    return f"{value / 1000:.1f}k".replace(".0k", "k")
-
-
 def war_footer(summary: WarSummary) -> str:
     named = ", ".join(summary.participants)
     unnamed = summary.warrers - len(summary.participants)
     if unnamed > 0:
         named = f"{named} +{unnamed} more" if named else f"{unnamed} warrers"
-    tower = [f"{_thousands(summary.difficulty)} tower",
+    tower = [f"{format_number(summary.difficulty)} tower",
              f"{summary.attack_speed:.2f}x",
-             f"{_thousands(summary.health)} HP"]
+             f"{format_number(summary.health)} HP"]
     if summary.defender_hq:
         tower.insert(0, "HQ")
     return f"Fought by {named}\n" + " · ".join(tower)
 
 
-def sweep_outcome(war_ended_at_ms: int, exchanged_at, territory_info: dict | None):
+def sweep_outcome(war_ended_at_ms: int, exchanged_at, territory_info: dict | None) -> tuple:
     if exchanged_at and capture_matches_war(exchanged_at, war_ended_at_ms):
         return "won", exchanged_at
     info = territory_info or {}
@@ -188,8 +175,8 @@ def sweep_pending(territories: dict, now_ms: int | None = None) -> dict:
     try:
         db = DB()
         db.connect()
-        # A win can outlive the territory: the exchange log still holds the capture after the
-        # territory has flipped back, which current ownership no longer shows.
+        # The exchange log still holds the capture after a territory has flipped back, which
+        # current ownership no longer shows.
         db.cursor.execute("""
             SELECT w.id::text, w.territory, w.ended_at, e.exchange_time, e.defender_name
             FROM guild_wars w
