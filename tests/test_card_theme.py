@@ -215,7 +215,6 @@ def test_a_set_page_draws_every_card_and_says_what_is_missing():
     owned = set(s["slugs"][1:])
     img = panels.render_set(s["name"], [("Owned", "6/7"), ("Reward", "+1 Rating")],
                             cards, owned)
-    w = int(card_render.W * card_render.SPREAD_SCALE)
     h = int(card_render.H * card_render.SPREAD_SCALE)
     assert img.width == base.WIDTH
     # Two rows of cards (five, then two) and a side-margin bottom.

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import discord
 from discord.commands import SlashCommandGroup, slash_command
-from discord.ext import commands, pages
+from discord.ext import commands
 
 from Helpers import card_copy as ctext
 from Helpers import card_list_render as cardlist

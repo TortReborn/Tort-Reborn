@@ -202,6 +202,8 @@ def _footer(draw, height: int, top: int, left: str | None, right: str | None,
         font = _font(NOTE_SIZE) if sentence else None
         base.footer_text(draw, left, LEFT, top, height,
                          WHITE if sentence else DIM, font=font)
+    if right:
+        base.footer_text(draw, right, RIGHT, top, height, ACCENT, right=True)
 
 
 def upgrade_note(tier_name: str, pearls: int, cost: int) -> list:
@@ -212,8 +214,6 @@ def upgrade_note(tier_name: str, pearls: int, cost: int) -> list:
     return [("Upgrade to ", WHITE), (tier_name, ACCENT), (": ", WHITE),
             (f"{min(pearls, cost):,}/{cost:,}", ACCENT if ready else WHITE),
             (" Pearls gathered", WHITE)]
-    if right:
-        base.footer_text(draw, right, RIGHT, top, height, ACCENT, right=True)
 
 
 def render_table(title: str, stats: list[tuple[str, str]], cols: list[Col],

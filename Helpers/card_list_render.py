@@ -198,7 +198,6 @@ def _draw_row(sheet: Image.Image, draw: ImageDraw.ImageDraw, stack: Stack,
               y: int, striped: bool, stripe=ROW_FILL):
     card = stack.card
     tier = display_tier(card)
-    style = card_render.TIERS.get(tier, card_render.TIERS["normal"])
     if striped:
         _row_stripe(sheet, y, stripe)
 
