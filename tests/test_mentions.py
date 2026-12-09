@@ -82,7 +82,7 @@ def test_progress_reports_an_unknown_player():
     progress.PlayerStats = lambda *_args: missing
     try:
         cog = progress.Progress(MagicMock())
-        asyncio.run(cog.progress.callback(cog, ctx, "Nobody", None))
+        asyncio.run(cog.progress.callback(cog, ctx, "Nobody"))
     finally:
         progress.PlayerStats = original
     assert "Could not find" in ctx.followup.send.await_args.kwargs["embed"].description

@@ -26,17 +26,8 @@ CHARS = {
 }
 
 
-def test_default_is_the_most_complete_character():
-    assert pc.pick_character(CHARS, None)[0] == "b"
-
-
-def test_pick_by_id_nickname_or_class():
-    assert pc.pick_character(CHARS, "c")[0] == "c"
-    assert pc.pick_character(CHARS, "ufo")[0] == "b"
-    assert pc.pick_character(CHARS, "Dark Wizard")[0] == "b"
-    assert pc.pick_character(CHARS, "warrior")[0] == "c"
-    assert pc.pick_character(CHARS, "shaman") is None
-    assert pc.pick_character({}, None) is None
+def test_characters_sort_most_complete_first():
+    assert [cid for cid, _ in pc.sorted_characters(CHARS)] == ["b", "c", "a"]
 
 
 def test_reskins_show_only_their_own_name():
@@ -72,26 +63,50 @@ def test_right_column_ends_at_the_guild_badges():
 
 
 def test_render_without_guild(monkeypatch):
+    _offline(monkeypatch)
+    card = pc.render_progress_card(_player(CHARS), CHARS["b"])
+    assert card.size == (pc.CARD_W, pc.CARD_H)
+
+
+def _offline(monkeypatch):
     def offline(*a, **k):
         raise OSError("offline")
     monkeypatch.setattr(player_canvas, "timed_get", offline)
     monkeypatch.setattr(player_canvas, "get_background",
                         lambda i: Image.new("RGBA", (418, 525), (40, 60, 120, 255)))
-    player = types.SimpleNamespace(
-        player_data={"username": "Someone", "uuid": "", "guild": None},
+
+
+def _player(chars):
+    return types.SimpleNamespace(
+        player_data={"username": "Someone", "uuid": "", "guild": None}, characters=chars,
         tag_color="#ffd700", tag_display="CHAMPION", gradient=["#293786", "#1d275e"], background=1)
-    card = pc.render_progress_card(player, CHARS["b"])
-    assert card.size == (pc.CARD_W, pc.CARD_H)
 
 
-def test_choices_follow_the_typed_name(monkeypatch):
-    monkeypatch.setattr(cmd, "_fetch_characters", lambda name: CHARS if name == "Someone" else {})
-    ctx = types.SimpleNamespace(options={"name": "Someone"}, value="")
-    choices = asyncio.run(cmd.character_choices(ctx))
-    assert [c.value for c in choices] == ["b", "c", "a"]
+def test_overview_grows_for_long_lists(monkeypatch):
+    _offline(monkeypatch)
+    assert pc.render_overview_card(_player(CHARS)).size == (pc.CARD_W, pc.OVERVIEW_H)
+    many = {str(i): _char(contentCompletion=i) for i in range(18)}
+    assert pc.render_overview_card(_player(many)).height > pc.OVERVIEW_H
 
-    ctx.value = "warrior"
-    assert [c.value for c in asyncio.run(cmd.character_choices(ctx))] == ["c"]
 
-    ctx = types.SimpleNamespace(options={}, value="")
-    assert asyncio.run(cmd.character_choices(ctx)) == []
+def test_menu_lists_overview_then_characters():
+    select = cmd.CharacterSelect(_player(CHARS), "c")
+    assert [o.value for o in select.options] == [cmd.OVERVIEW, "b", "c", "a"]
+    assert [o.default for o in select.options] == [False, False, True, False]
+    many = {str(i): _char(contentCompletion=i) for i in range(30)}
+    assert len(cmd.CharacterSelect(_player(many)).options) == cmd.MAX_OPTIONS
+
+
+def test_only_the_author_can_switch():
+    async def run():
+        view = cmd.ProgressView(_player(CHARS), author_id=1)
+        sent = []
+        async def send_message(*a, **k):
+            sent.append(k)
+        other = types.SimpleNamespace(user=types.SimpleNamespace(id=2),
+                                      response=types.SimpleNamespace(send_message=send_message))
+        assert await view.interaction_check(other) is False
+        assert sent and sent[0]["ephemeral"] is True
+        me = types.SimpleNamespace(user=types.SimpleNamespace(id=1))
+        assert await view.interaction_check(me) is True
+    asyncio.run(run())

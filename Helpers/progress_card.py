@@ -128,24 +128,6 @@ def character_label(ch: Dict) -> str:
     return f"{name} · Lv {ch.get('level') or 1} · {percent(completion(ch), MAX['content'])}%"
 
 
-def pick_character(characters: Dict[str, Dict], wanted: Optional[str]) -> Optional[Tuple[str, Dict]]:
-    """The character a /progress call asked for: its id from the picker, a
-    typed nickname or class, or the most complete character when none."""
-    if not characters:
-        return None
-    ordered = sorted_characters(characters)
-    if not wanted:
-        return ordered[0]
-    if wanted in characters:
-        return wanted, characters[wanted]
-    w = wanted.strip().lower()
-    for cid, ch in ordered:
-        if w in ((ch.get("nickname") or "").lower(), class_name(ch).lower(),
-                 (ch.get("type") or "").lower()):
-            return cid, ch
-    return None
-
-
 def is_complete(ch: Dict) -> bool:
     return completion(ch) >= MAX["content"]
 
@@ -300,19 +282,69 @@ def _professions(card, draw, ch, top):
         _bar(card, x + 10, yy + ch_h - 12, cw - 20, 6, lv, MAX["prof"])
 
 
+def _player_column(player, height: int):
+    """The shared player column on a card `height` tall. Returns the card,
+    its draw handle and the bottom of the column. Blocking (avatar fetch)."""
+    canvas = _Canvas()
+    canvas.CARD_H = height
+    pdata = player.player_data
+    card = canvas._build_base_canvas(player.tag_color, player.gradient[0],
+                                     player.gradient[1]).convert("RGBA")
+    draw = ImageDraw.Draw(card)
+    canvas._draw_background(card, player.tag_color, player.background)
+    canvas._draw_player_header(card, draw, pdata, player.tag_color)
+    canvas._draw_rank_badge(card, player, player.tag_color)
+    bottom = canvas._draw_guild_elements(card, pdata, player) or NO_GUILD_BOTTOM
+    return card, draw, bottom
+
+
 def render_progress_card(player, ch: Dict) -> Image.Image:
     """Draw one character's progress. `player` is a PlayerStats; its
     player_data holds the profile the shared column draws from. Blocking."""
-    pdata = player.player_data
-    card = _canvas._build_base_canvas(player.tag_color, player.gradient[0],
-                                      player.gradient[1]).convert("RGBA")
-    draw = ImageDraw.Draw(card)
-    _canvas._draw_background(card, player.tag_color, player.background)
-    _canvas._draw_player_header(card, draw, pdata, player.tag_color)
-    _canvas._draw_rank_badge(card, player, player.tag_color)
-    left_bottom = _canvas._draw_guild_elements(card, pdata, player) or NO_GUILD_BOTTOM
-
+    card, draw, left_bottom = _player_column(player, CARD_H)
     _header(draw, ch)
     right_bottom = _right_column(card, draw, ch, left_bottom)
     _professions(card, draw, ch, max(712, right_bottom + 24))
+    return card
+
+
+OVERVIEW_H = 720
+CHAR_GAP, CHAR_TILE_H = 12, 80
+
+
+def _character_tile(card, draw, x, y, w, h, ch):
+    """One character: name and level, the class under a nickname, and its
+    content completion as a percentage and a bar."""
+    _rect(card, (x, y, x + w - 1, y + h - 1), TILE)
+    cc = completion(ch)
+    done = cc >= MAX["content"]
+    lv = f"Lv {ch.get('level') or 1}"
+    lv_w = draw.textlength(lv, font=_font(22))
+    name = ch.get("nickname") or class_name(ch)
+    name_font = _canvas._fit_font(name, draw, GAME, 24, w - 32 - lv_w - 12, min_size=16)
+    draw.text((x + 14, y + 8), name, font=name_font, fill=WHITE)
+    draw.text((x + w - 14, y + 8), lv, font=_font(22), fill=WHITE, anchor="ra")
+    if ch.get("nickname"):
+        draw.text((x + 14, y + 36), class_name(ch), font=_font(20), fill=DIM)
+    draw.text((x + w - 14, y + 36), f"{percent(cc, MAX['content'])}%", font=_font(20),
+              fill=DONE if done else WHITE, anchor="ra")
+    _bar(card, x + 14, y + h - 14, w - 28, 8, cc, MAX["content"])
+
+
+def render_overview_card(player) -> Image.Image:
+    """Every character on one card, most complete first, two to a row.
+    Tiles keep their size; a long list makes the card taller. Blocking."""
+    chars = [ch for _, ch in sorted_characters(player.characters)]
+    rows = max(1, math.ceil(len(chars) / 2))
+    th = CHAR_TILE_H
+    list_bottom = PANEL_Y + rows * th + (rows - 1) * CHAR_GAP
+    card, draw, _ = _player_column(player, max(OVERVIEW_H, list_bottom + INNER + GUTTER))
+
+    draw.text((X0, BASELINE), "Characters", font=_font(TITLE_PX), fill=WHITE, anchor="ls")
+    draw.text((X1, BASELINE), str(len(chars)), font=_font(LV_PX), fill=WHITE, anchor="rs")
+    tw = (W - CHAR_GAP) // 2
+    for i, ch in enumerate(chars):
+        x = X0 + (i % 2) * (tw + CHAR_GAP)
+        y = PANEL_Y + (i // 2) * (th + CHAR_GAP)
+        _character_tile(card, draw, x, y, tw, th, ch)
     return card
