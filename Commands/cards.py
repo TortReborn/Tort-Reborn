@@ -2355,8 +2355,7 @@ class Cards(commands.Cog):
             rows.append([
                 # Gold, silver, bronze; the number still says the place.
                 (str(r["rank"]), panels.MEDALS.get(r["rank"], panels.WHITE)),
-                # Colour alone does not mark the row for everyone, so say it.
-                (f"{name} (you)" if r is mine else name, color),
+                (name, color),
                 f"{r['rating']:,}",
                 f"{r['uniques'] - limited}/{of}",
                 f"{r.get('sets', 0)}/{set_total}",
@@ -2710,8 +2709,7 @@ class Cards(commands.Cog):
             name = names[o["user"]]
             rows.append([
                 (str(place), panels.MEDALS.get(place, panels.WHITE)),
-                (f"{name} (you)" if o["user"] == ctx.author.id else name,
-                 panels.rank_text_color(ranks.get(o["user"]))),
+                (name, panels.rank_text_color(ranks.get(o["user"]))),
                 str(o["copies"]),
                 (o["best"], max_stars)])
         more = len(owners) - OWNERS_SHOWN

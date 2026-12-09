@@ -988,7 +988,7 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
     assert [row[0][0] for row in drawn[0]] == ["1", "2", "2", "4"]
     # Linked players show their IGN; unlinked ones their Discord name, or
     # the bare id when the bot cannot see them.
-    assert drawn[0][3][1][0] == "Fishy (you)"
+    assert drawn[0][3][1][0] == "Fishy"
     assert drawn[0][0][1][0] == "User 1"
     assert drawn[0][1][1][0] == "Discordy"
     # Medals follow the place, so both players sharing second get silver.
