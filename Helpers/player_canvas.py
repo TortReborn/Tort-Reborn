@@ -27,6 +27,10 @@ from Helpers.storage import get_background
 class PlayerCanvas:
     CARD_W = 1300
     CARD_H = 720
+    # Subclasses can move the whole player column right and drop the name's
+    # shadow; the raid cards keep the defaults.
+    COLUMN_DX = 0
+    NAME_DROP = 7
     FONT_CACHE: Dict[Tuple[str, int], ImageFont.FreeTypeFont] = {}
 
     def _build_base_canvas(self, tag_color: str, grad_start: str, grad_end: str) -> Image.Image:
@@ -42,17 +46,18 @@ class PlayerCanvas:
     def _draw_background(self, card: Image.Image, tag_color: str, bg_index: int) -> None:
         outline = self._fast_vertical_gradient(width=438, height=545, main_color=tag_color, reverse=True)
         outline = round_corners(outline)
-        card.paste(outline, (41, 100), outline)
+        card.paste(outline, (41 + self.COLUMN_DX, 100), outline)
 
         bg_img = get_background(bg_index)
         bg_img = self._cover_resize(bg_img, 418, 525)
         bg_img = round_corners(bg_img, radius=20)
-        card.paste(bg_img, (50, 110), bg_img)
+        card.paste(bg_img, (50 + self.COLUMN_DX, 110), bg_img)
 
     def _draw_player_header(self, card: Image.Image, draw: ImageDraw.ImageDraw, player: Dict, tag_color: str) -> None:
         username = player.get("username") or player.get("displayName") or "Unknown"
         name_font = self._fit_font(username, draw, 'images/profile/game.ttf', 50, 430, min_size=28)
-        addLine(text=username, draw=draw, font=name_font, x=50, y=40, drop_x=7, drop_y=7)
+        addLine(text=username, draw=draw, font=name_font, x=50 + self.COLUMN_DX, y=40,
+                drop_x=self.NAME_DROP, drop_y=self.NAME_DROP)
 
         uuid = player.get("uuid", "")
         try:
@@ -69,9 +74,10 @@ class PlayerCanvas:
         skin.thumbnail((480, 480))
 
         portrait_mask = Image.new("L", card.size, 0)
-        ImageDraw.Draw(portrait_mask).rounded_rectangle((41, 100, 479, 645), radius=25, fill=255)
+        ImageDraw.Draw(portrait_mask).rounded_rectangle((41 + self.COLUMN_DX, 100, 479 + self.COLUMN_DX, 645),
+                                                       radius=25, fill=255)
         skin_layer = Image.new("RGBA", card.size, (0, 0, 0, 0))
-        skin_layer.paste(skin, (20, 156), skin)
+        skin_layer.paste(skin, (20 + self.COLUMN_DX, 156), skin)
         skin_layer.putalpha(ImageChops.multiply(skin_layer.getchannel('A'), portrait_mask))
         card.paste(skin_layer, (0, 0), skin_layer)
 
@@ -79,12 +85,14 @@ class PlayerCanvas:
         rank_badge = generate_rank_badge(player_stats.tag_display, tag_color)
         rank_badge = self._fit_badge_width(rank_badge, 380)
         w, h = rank_badge.size
-        card.paste(rank_badge, (260 - w // 2, 96), rank_badge)
+        card.paste(rank_badge, (260 + self.COLUMN_DX - w // 2, 96), rank_badge)
 
-    def _draw_guild_elements(self, card: Image.Image, player: Dict, player_stats) -> None:
+    def _draw_guild_elements(self, card: Image.Image, player: Dict, player_stats):
+        """Draw the guild name, rank badge and banner. Returns the bottom of
+        the rank badge, or None when the player has no guild."""
         guild_info = player.get("guild")
         if not guild_info:
-            return
+            return None
 
         gname = guild_info.get('name', '')
         guild_data = getattr(player_stats, 'guild_data', None)
@@ -136,12 +144,13 @@ class PlayerCanvas:
         except Exception:
             bn = None
 
-        guild_badge_x = 108
+        guild_badge_x = 108 + self.COLUMN_DX
         guild_badge_y = 620 - (12 if not use_taq else 0)
         card.paste(g_badge, (guild_badge_x, guild_badge_y), g_badge)
         card.paste(gr_badge, (guild_badge_x, guild_badge_y + g_badge.height), gr_badge)
         if bn is not None:
-            card.paste(bn, (41, 538), bn)
+            card.paste(bn, (41 + self.COLUMN_DX, 538), bn)
+        return guild_badge_y + g_badge.height + gr_badge.height
 
     def _draw_stat_box(self, card: Image.Image, draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int,
                        label: str, value: str) -> None:
