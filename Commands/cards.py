@@ -127,7 +127,7 @@ def _notice(text: str) -> discord.Embed:
 
 async def _send_table(ctx, stem: str, title: str, stats: list,
                       cols: list, rows: list, *, note: str | None = None,
-                      content: str = "", per_page: int = panels.ROWS_PER_PAGE,
+                      per_page: int = panels.ROWS_PER_PAGE,
                       ephemeral: bool = False, name_title: bool = False):
     """Send a drawn table, paged lazily when it runs past one page."""
     def render(index):
@@ -137,9 +137,9 @@ async def _send_table(ctx, stem: str, title: str, stats: list,
     total = panels.page_count(rows, per_page)
     if total == 1:
         return await ctx.followup.send(
-            content=content or None, ephemeral=ephemeral,
+            ephemeral=ephemeral,
             file=await asyncio.to_thread(render, 0))
-    paginator = LazyImagePaginator(total, render, content=content, timeout=180)
+    paginator = LazyImagePaginator(total, render, timeout=180)
     add_paginator_buttons(paginator)
     await paginator.prepare()
     await respond_paginator(paginator, ctx.interaction)
@@ -554,7 +554,7 @@ class SetPickView(discord.ui.View):
     """
 
     def __init__(self, owner_id: int, target: discord.abc.User, progress: list,
-                 owned: set, landing_png: bytes, landing_content: str,
+                 owned: set, landing_png: bytes,
                  landing_alt: str | None = None):
         super().__init__(timeout=300)
         self.owner_id = owner_id
@@ -562,7 +562,6 @@ class SetPickView(discord.ui.View):
         self.progress = {p["set"]["id"]: p for p in progress}
         self.owned = owned
         self.landing_png = landing_png
-        self.landing_content = landing_content
         self.landing_alt = landing_alt
         self.message = None
         self.pick.options = [discord.SelectOption(
@@ -599,7 +598,7 @@ class SetPickView(discord.ui.View):
         # leaves an empty message for longer, which reads worse.
         if select.values[0] == LANDING:
             return await interaction.response.edit_message(
-                content=self.landing_content, embed=None,
+                content=None, embed=None,
                 file=panels.as_file(self.landing_png, "sets", self.landing_alt),
                 attachments=[], view=self)
         await interaction.response.defer()
@@ -2166,14 +2165,12 @@ class Cards(commands.Cog):
             lambda: panels.to_png(panels.render_table(
                 title, stats, SET_COLS, rows, 0, None,
                 per_page=max(1, len(rows)), name_title=not mine)))
-        content = f"{done}/{len(progress)} sets complete" + (
-            f", +{earned} Rating" if earned else "")
         alt = panels.table_alt(title, stats, SET_COLS, rows, 0,
                                max(1, len(rows)))
         view = SetPickView(ctx.author.id, target, progress, set(owned), png,
-                           content, alt)
+                           alt)
         view.message = await ctx.followup.send(
-            content=content, file=panels.as_file(png, "sets", alt), view=view)
+            file=panels.as_file(png, "sets", alt), view=view)
 
     # ── /tank profile ────────────────────────────────────────────────────────
 
@@ -2242,9 +2239,6 @@ class Cards(commands.Cog):
             f"Wishes ({len(wishes)}/{spec['wishes']})", wish_rows,
             note, card_theme.look(tier))
         png = await asyncio.to_thread(panels.to_png, image)
-        content = (f"{cards_value} cards"
-                   + (f", {limited} {ctext.LIMITED}" if limited else "")
-                   + f", {rating:,} Rating, {wallet['pearls']:,} Pearls")
         alt = panels.alt_text(
             f"{name}'s tank, {spec['name']} (Tier {tier}), "
             f"{subtitle}",
@@ -2252,8 +2246,7 @@ class Cards(commands.Cog):
             [panels.wish_alt(f"Wishes ({len(wishes)}/{spec['wishes']})", [],
                              wish_rows, 0),
              "".join(t for t, _ in note) if note else ""])
-        await ctx.followup.send(content=content,
-                                file=panels.as_file(png, "profile", alt))
+        await ctx.followup.send(file=panels.as_file(png, "profile", alt))
 
     # ── /tank ping ───────────────────────────────────────────────────────────
 
@@ -2364,13 +2357,11 @@ class Cards(commands.Cog):
 
         # An empty tank is not on the board; say so, as the profile does.
         stats = [("Unranked", "Your rank")]
-        content = ""
         if mine:
             stats = [(f"#{mine['rank']}", "Your rank"),
                       (f"{mine['rating']:,}", "Your rating")]
-            content = f"You're #{mine['rank']} with {mine['rating']:,} Rating"
         await _send_table(ctx, "leaderboard", "Top tanks", stats,
-                          LEADERBOARD_COLS, rows, content=content,
+                          LEADERBOARD_COLS, rows,
                           per_page=LEADERBOARD_SIZE)
 
     @card.command(
@@ -2720,8 +2711,6 @@ class Cards(commands.Cog):
         await _send_table(
             ctx, "owners", card["name"], stats, OWNER_COLS, rows,
             note=f"+{more} more" if more > 0 else None,
-            content=f"{card['name']}: {ctext.count(len(owners), 'owner')}, "
-                    f"{total} in circulation",
             per_page=OWNERS_SHOWN, name_title=True)
 
     @card.command(name="list", description="View all cards")
@@ -2783,7 +2772,6 @@ class Cards(commands.Cog):
         title = "Pool" + (f": {', '.join(filters)}" if filters else "")
         await _send_table(
             ctx, "pool", title, stats, POOL_COLS, rows,
-            content=f"{len(entries)} cards, you own {have}",
             per_page=POOL_PER_PAGE)
 
     @card.command(name="rates", description="View the odds")
@@ -2908,7 +2896,6 @@ class Cards(commands.Cog):
             card_theme.look(tier))
         png = await asyncio.to_thread(panels.to_png, image)
         await ctx.followup.send(
-            content=f"{len(wishes)}/{limit} wish {ctext.plural(limit, 'slot')} used",
             file=panels.as_file(png, "wishes",
                                 panels.wish_alt(f"Your wishes ({tank_name})",
                                                 stats, rows, limit)),
