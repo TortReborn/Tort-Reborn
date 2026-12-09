@@ -149,16 +149,27 @@ MERGE_INPUTS = 2
 # rung instead of renumbering.
 TANK_TIERS = {
     1: {"name": "Reef", "cost": 0, "bank": 6, "trickle": 0, "wishes": 2},
-    2: {"name": "Coastal Waters", "cost": 2000, "bank": 8, "trickle": 3, "wishes": 4},
+    2: {"name": "Coastal Waters", "cost": 2000, "bank": 8, "trickle": 3, "wishes": 3},
     3: {"name": "Azure Ocean", "cost": 8000, "bank": 10, "trickle": 6, "wishes": 6},
-    4: {"name": "Blue Sea", "cost": 14000, "bank": 11, "trickle": 8, "wishes": 8},
-    5: {"name": "Deep Sea", "cost": 22000, "bank": 12, "trickle": 10, "wishes": 10},
+    4: {"name": "Blue Sea", "cost": 14000, "bank": 11, "trickle": 8, "wishes": 9},
+    5: {"name": "Deep Sea", "cost": 22000, "bank": 12, "trickle": 10, "wishes": 9},
     6: {"name": "Dark Sea", "cost": 32000, "bank": 13, "trickle": 12, "wishes": 12},
-    7: {"name": "Abyss Waters", "cost": 45000, "bank": 15, "trickle": 15, "wishes": 14},
+    7: {"name": "Abyss Waters", "cost": 45000, "bank": 15, "trickle": 15, "wishes": 15},
 }
 MAX_TANK = max(TANK_TIERS)
 STREAK_SAVE_TIER = 5
 STREAK_SAVE_DAYS = 7
+
+
+def streak_save_days_left(age: int | None) -> int:
+    """Days until the streak save is back; 0 means one is ready.
+
+    Mirrors the claim SQL: a save spent on day D is ready again on
+    D + STREAK_SAVE_DAYS. Saves never stack, so it is always 0 or 1 of 1.
+    """
+    if age is None:
+        return 0
+    return max(0, STREAK_SAVE_DAYS - age)
 
 # ── Daily ────────────────────────────────────────────────────────────────────
 # Bait pays in bands rather than a per-day drip, so there is a rung to aim at
@@ -673,7 +684,8 @@ def _refresh_sql() -> str:
         '  last_trickle = last_trickle + make_interval(hours => '
         '      FLOOR(EXTRACT(EPOCH FROM (NOW() - last_trickle)) / 3600)::int) '
         'WHERE "user" = %(uid)s '
-        'RETURNING reels, pearls, tank_tier, streak, total_reeled, bait_reels'
+        'RETURNING reels, pearls, tank_tier, streak, total_reeled, bait_reels, '
+        '  CURRENT_DATE - last_streak_save'
     )
 
 
@@ -691,10 +703,59 @@ def db_get_wallet(user_id: int) -> dict:
         db.connection.commit()
         if not row:
             return {"reels": 0, "pearls": 0, "tank_tier": 1, "streak": 0,
-                    "total_reeled": 0, "bait_reels": 0, "total_reels": 0}
+                    "total_reeled": 0, "bait_reels": 0, "total_reels": 0,
+                    "streak_save_age": None}
         return {"reels": row[0], "pearls": row[1], "tank_tier": row[2],
                 "streak": row[3], "total_reeled": row[4], "bait_reels": row[5],
-                "total_reels": row[0] + row[5]}
+                "total_reels": row[0] + row[5],
+                # Days since the streak save was last spent; None if never.
+                "streak_save_age": row[6]}
+    finally:
+        db.close()
+
+
+def db_get_tank_tier(user_id: int) -> int:
+    """The tank tier, read only. Unlike db_get_wallet this never creates a
+    wallet, so looking at someone's tank does not open one for them; a
+    player without a wallet is at the first tier."""
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute(
+            'SELECT tank_tier FROM card_wallet WHERE "user" = %s', (user_id,))
+        row = db.cursor.fetchone()
+        return row[0] if row else 1
+    finally:
+        db.close()
+
+
+def db_get_ranks(user_ids: list[int]) -> dict[int, str]:
+    """Discord id -> TAq rank name, for the ids that are linked members."""
+    if not user_ids:
+        return {}
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute(
+            'SELECT discord_id, rank FROM discord_links '
+            'WHERE discord_id = ANY(%s) AND rank IS NOT NULL',
+            (list(user_ids),))
+        return {int(uid): rank for uid, rank in db.cursor.fetchall()}
+    finally:
+        db.close()
+
+
+def db_get_igns(user_ids: list[int]) -> dict[int, str]:
+    """Discord id -> linked Minecraft name, for the ids that are linked."""
+    if not user_ids:
+        return {}
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute(
+            'SELECT discord_id, ign FROM discord_links WHERE discord_id = ANY(%s)',
+            (list(user_ids),))
+        return {int(uid): ign for uid, ign in db.cursor.fetchall()}
     finally:
         db.close()
 
@@ -951,7 +1012,8 @@ def db_claim_daily(user_id: int) -> dict:
             'WHERE "user" = %(uid)s '
             '  AND (last_daily IS NULL OR last_daily < CURRENT_DATE) '
             '  AND bait_reels = 0 '
-            'RETURNING streak, pearls, reels, bait_reels, last_streak_save = CURRENT_DATE',
+            'RETURNING streak, pearls, reels, bait_reels, last_streak_save = CURRENT_DATE, '
+            '  tank_tier, CURRENT_DATE - last_streak_save',
             {"uid": user_id, "max_tank": MAX_TANK,
              "save_tier": STREAK_SAVE_TIER, "save_days": STREAK_SAVE_DAYS},
         )
@@ -978,6 +1040,8 @@ def db_claim_daily(user_id: int) -> dict:
             "total_reels": row[2] + row[3],
             "gained": daily_tier(streak)["pearls"],
             "streak_saved": bool(row[4]),
+            "tank_tier": row[5],
+            "streak_save_age": row[6],
         }
     finally:
         db.close()
@@ -1658,16 +1722,36 @@ def rank_collections(collections: dict) -> list:
             "user": user,
             "rating": collection_rating(collection),
             "uniques": len(collection),
+            "limited": sum(1 for s in collection if is_member_slug(s)),
+            "sets": sum(p["complete"] for p in set_progress(collection)),
             "copies": sum(e["total"] for e in collection.values()),
         })
-    key = lambda r: (r["rating"], r["uniques"], r["copies"])
-    rows.sort(key=lambda r: key(r), reverse=True)
+    rows.sort(key=_standing_key, reverse=True)
     rank = 0
     for i, row in enumerate(rows):
-        if i == 0 or key(row) != key(rows[i - 1]):
+        if i == 0 or _standing_key(row) != _standing_key(rows[i - 1]):
             rank = i + 1
         row["rank"] = rank
     return rows
+
+
+def _standing_key(row: dict) -> tuple:
+    return (row["rating"], row["uniques"], row["copies"])
+
+
+def standing_rank(user_id: int, collection: dict, standings: list) -> int | None:
+    """The user's leaderboard place from their live collection.
+
+    The other rows may be a cached read; the user's own numbers are always
+    current, so the place agrees with the Rating shown beside it. None for an
+    empty tank, which the leaderboard leaves out.
+    """
+    if not collection:
+        return None
+    mine = (collection_rating(collection), len(collection),
+            sum(e["total"] for e in collection.values()))
+    return 1 + sum(1 for r in standings
+                   if r["user"] != user_id and _standing_key(r) > mine)
 
 
 STANDINGS_TTL = 120

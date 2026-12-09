@@ -59,10 +59,11 @@ async def respond_paginator(paginator, interaction: discord.Interaction):
 class LazyImagePaginator(pages.Paginator):
     """Draws each page when it is opened. prepare() must run before sending."""
 
-    def __init__(self, page_count: int, render, **kwargs):
+    def __init__(self, page_count: int, render, content: str = "", **kwargs):
         self._render = render
+        self._content = content
         super().__init__(
-            pages=[pages.Page(content="") for _ in range(max(1, page_count))],
+            pages=[pages.Page(content=content) for _ in range(max(1, page_count))],
             **kwargs)
 
     async def prepare(self, index: int = 0):
@@ -75,7 +76,8 @@ class LazyImagePaginator(pages.Paginator):
         if self.pages[index].files:
             return
         self.pages[index] = pages.Page(
-            content="", files=[await asyncio.to_thread(self._render, index)])
+            content=self._content,
+            files=[await asyncio.to_thread(self._render, index)])
 
     async def goto_page(self, page_number: int = 0, *, interaction=None):
         await self._draw(page_number)

@@ -11,10 +11,12 @@ from dataclasses import dataclass
 
 import discord
 from discord.commands import SlashCommandGroup, slash_command
-from discord.ext import commands, pages
+from discord.ext import commands
 
 from Helpers import card_copy as ctext
 from Helpers import card_list_render as cardlist
+from Helpers import card_panels as panels
+from Helpers import card_theme
 from Helpers import cards as cardlib
 from Helpers.card_render import card_file, spread_file
 from Helpers.logger import ERROR, SYSTEM, log
@@ -82,11 +84,97 @@ TIER_CHOICES = [discord.OptionChoice(_tier_label(t), t)
 LEADERBOARD_SIZE = 15
 OWNERS_SHOWN = 20      # /card owners lists this many holders before "+N more"
 
+# Drawn-table layouts. The panel's content runs from x=38 to x=962.
+_Col = panels.Col
+SET_COLS = [_Col("", 60, kind="check"),
+            _Col("SET", 100, width=360),
+            _Col("PROGRESS", 490, kind="bar", width=220),
+            _Col("OWNED", 790, "ma"),
+            _Col("RATING", 905, "ma")]
+LEADERBOARD_COLS = [_Col("#", 62, "ma"),
+                    _Col("PLAYER", 110, width=300),
+                    _Col("RATING", 480, "ma"),
+                    _Col("CARDS", 600, "ma"),
+                    _Col("SETS", 710, "ma"),
+                    _Col(ctext.LIMITED.upper(), 815, "ma"),
+                    _Col("COPIES", 915, "ma")]
+OWNER_COLS = [_Col("#", 62, "ma"),
+              _Col("PLAYER", 110, width=450),
+              _Col("COPIES", 680, "ma"),
+              _Col("BEST", 850, kind="stars")]
+
+
+def _places(rows: list, key) -> list[int]:
+    """Shared places: rows that tie on key share a number, as on the board."""
+    places, place = [], 0
+    for i, row in enumerate(rows):
+        if i == 0 or key(row) != key(rows[i - 1]):
+            place = i + 1
+        places.append(place)
+    return places
+# A Limited card's holder follows its name ("Viola, Held by Thundderr"), so
+# the plain cards that make up most of the list carry no empty column.
+POOL_COLS = [_Col("RARITY", cardlist.BADGE_X, kind="badge"),
+             _Col("CARD", cardlist.NAME_X, width=640),
+             _Col("OWNED", 900, kind="check")]
+
 
 def _notice(text: str) -> discord.Embed:
     """A short service reply — errors, empties, confirmations — as an embed,
     so every answer the bot gives shares one look."""
     return discord.Embed(description=text, color=ctext.ACCENT)
+
+
+async def _send_table(ctx, stem: str, title: str, stats: list,
+                      cols: list, rows: list, *, note: str | None = None,
+                      content: str = "", per_page: int = panels.ROWS_PER_PAGE,
+                      ephemeral: bool = False, name_title: bool = False):
+    """Send a drawn table, paged lazily when it runs past one page."""
+    def render(index):
+        return panels.table_file(stem, title, stats, cols, rows, index, note,
+                                 per_page=per_page, name_title=name_title)
+
+    total = panels.page_count(rows, per_page)
+    if total == 1:
+        return await ctx.followup.send(
+            content=content or None, ephemeral=ephemeral,
+            file=await asyncio.to_thread(render, 0))
+    paginator = LazyImagePaginator(total, render, content=content, timeout=180)
+    add_paginator_buttons(paginator)
+    await paginator.prepare()
+    await respond_paginator(paginator, ctx.interaction)
+
+
+def _wish_rows(wishes: list) -> list:
+    rows = []
+    for slug in wishes:
+        c = cardlib.get_card(slug)
+        if c:
+            rows.append([c["tier"], (c["name"], panels.tier_color(c["tier"]))])
+    return rows
+
+
+async def _names(ctx, user_ids) -> dict[int, str]:
+    """Names to draw on an image, which cannot carry mentions.
+
+    The linked IGN wherever there is one, so every screen names players the
+    same way. Unlinked players get their Discord name, or the bare id when the
+    bot cannot see them at all.
+    """
+    ids = list(dict.fromkeys(user_ids))
+    names = await asyncio.to_thread(cardlib.db_get_igns, ids) if ids else {}
+    for uid in ids:
+        if uid not in names:
+            member = ctx.guild.get_member(uid) if ctx.guild else None
+            user = member or ctx.bot.get_user(uid)
+            names[uid] = user.display_name if user else f"User {uid}"
+    return names
+
+
+async def _name(ctx, user) -> str:
+    """One player's name for an image: the linked IGN, else the Discord name."""
+    igns = await asyncio.to_thread(cardlib.db_get_igns, [user.id])
+    return igns.get(user.id) or user.display_name
 
 
 def _stars(n: int) -> str:
@@ -466,17 +554,19 @@ class SetPickView(discord.ui.View):
     """
 
     def __init__(self, owner_id: int, target: discord.abc.User, progress: list,
-                 owned: set, landing: discord.Embed):
+                 owned: set, landing_png: bytes, landing_content: str,
+                 landing_alt: str | None = None):
         super().__init__(timeout=300)
         self.owner_id = owner_id
         self.target = target
         self.progress = {p["set"]["id"]: p for p in progress}
         self.owned = owned
-        self.landing = landing
+        self.landing_png = landing_png
+        self.landing_content = landing_content
+        self.landing_alt = landing_alt
         self.message = None
         self.pick.options = [discord.SelectOption(
-            label="Sets", value=LANDING, description="Back to every set",
-            emoji="\N{OPEN FILE FOLDER}")]
+            label="Sets", value=LANDING, description="Back to every set")]
         self.pick.options += [
             discord.SelectOption(
                 label=p["set"]["name"], value=p["set"]["id"],
@@ -504,31 +594,36 @@ class SetPickView(discord.ui.View):
     @discord.ui.select(placeholder="Open set", min_values=1, max_values=1)
     async def pick(self, select: discord.ui.Select,
                    interaction: discord.Interaction):
+        # One edit per swap. Discord briefly stretches the old image into the
+        # new one's frame while the new one loads; clearing it first instead
+        # leaves an empty message for longer, which reads worse.
         if select.values[0] == LANDING:
-            # attachments=[] drops the spread image the set page attached.
             return await interaction.response.edit_message(
-                embed=self.landing, attachments=[], view=self)
+                content=self.landing_content, embed=None,
+                file=panels.as_file(self.landing_png, "sets", self.landing_alt),
+                attachments=[], view=self)
         await interaction.response.defer()
         p = self.progress[select.values[0]]
         s = p["set"]
         cards = [cardlib.get_card(x) for x in s["slugs"]]
-        file = await asyncio.to_thread(spread_file, cards, self.owned)
-        embed = discord.Embed(
-            title=s["name"],
-            description=s["description"],
-            color=_card_color(cards[0]))
-        embed.set_image(url=f"attachment://{file.filename}")
-        who = "You" if self.target.id == self.owner_id else discord.utils.escape_markdown(self.target.display_name)
+        stats = [("Owned", f"{p['owned']}/{p['total']}"),
+                 ("Reward", f"+{s['pearls']:,} Pearls, "
+                            f"+{cardlib.set_rating(s)} Rating")]
+        png = await asyncio.to_thread(
+            lambda: panels.to_png(panels.render_set(
+                s["name"], stats, cards, self.owned)))
+        # The image dims what is missing; only the alt text names it, for
+        # screen readers.
+        who = "You" if self.target.id == self.owner_id else self.target.display_name
         if p["complete"]:
             state = f"{who}: complete"
         else:
             names = ", ".join(cardlib.get_card(x)["name"] for x in p["missing"])
             state = f"{who}: missing {names}"
-        embed.add_field(name=f"{p['owned']}/{p['total']}", value=state, inline=False)
-        embed.set_footer(text=f"+{s['pearls']:,} Pearls, "
-                              f"+{cardlib.set_rating(s)} Rating")
+        alt = panels.alt_text(s["name"], stats, [state])
         await interaction.edit_original_response(
-            embed=embed, file=file, attachments=[], view=self)
+            content=None, embed=None,
+            file=panels.as_file(png, "set", alt), attachments=[], view=self)
 
 
 def _credit(card: dict, *bits) -> str:
@@ -1792,6 +1887,10 @@ class Cards(commands.Cog):
                   else "Max Streak")
         if result["streak_saved"]:
             footer += " (saved)"
+        if result.get("tank_tier", 0) >= cardlib.STREAK_SAVE_TIER:
+            left = cardlib.streak_save_days_left(result.get("streak_save_age"))
+            footer += (", Streak save 1/1" if not left else
+                       f", Streak save 0/1 (back in {ctext.count(left, 'day')})")
         embed.set_footer(text=footer)
         reset = await asyncio.to_thread(cardlib.db_next_daily_reset)
         await ctx.followup.send(
@@ -1940,6 +2039,7 @@ class Cards(commands.Cog):
 
         owned = await asyncio.to_thread(cardlib.db_get_collection, target.id)
         rating = cardlib.collection_rating(owned)
+        everything = owned
         if tier:
             members = await asyncio.to_thread(
                 cardlib.db_get_member_cards,
@@ -1980,34 +2080,47 @@ class Cards(commands.Cog):
                 rows.append((c, entry))
 
         total_copies = sum(e["total"] for _, e in rows)
+        # Limited cards sit outside the static set, so they count on their own
+        # rather than inflating a fraction whose total cannot include them.
+        limited = 0
         if tier == "member":
+            have = len(rows)
             of = len(await asyncio.to_thread(cardlib.db_get_pool))
-        elif tier:
-            of = cardlib.tier_counts().get(tier, 0)
         else:
-            of = len(cs["cards"])
+            limited = sum(1 for c, _ in rows if c.get("member"))
+            have = len(rows) - limited
+            of = (cardlib.tier_counts().get(tier, 0) if tier
+                  else len(cs["cards"]))
         standings = await asyncio.to_thread(cardlib.db_standings,
                                             cardlib.STANDINGS_TTL)
-        place = next((r["rank"] for r in standings if r["user"] == target.id),
-                     None)
+        # The live collection places the user, so the place matches the Rating.
+        place = cardlib.standing_rank(target.id, everything, standings)
 
         what = f"{_tier_label(tier)} Cards" if tier else "Cards"
-        stats = [(f"{len(rows)}/{of}", what), (str(total_copies), "copies"),
+        stats = [(f"{have}/{of}", what)]
+        if limited:
+            stats.append((str(limited), ctext.LIMITED))
+        stats += [(str(total_copies), "Copies"),
                  (f"{rating:,} (#{place})" if place else f"{rating:,}",
                   "Rating")]
         if mine:
             stats.append((f"{wallet['pearls']:,}", "Pearls"))
-            stats.append((str(wallet["total_reels"]),
-                          ctext.plural(wallet["total_reels"], "Reel")))
         else:
             spares = sum(e["total"] - 1 for _, e in rows if e["total"] > 1)
-            stats.append((str(spares), ctext.plural(spares, "spare")))
+            stats.append((str(spares), ctext.plural(spares, "Spare")))
 
         stacks = cardlist.build_stacks(rows, sort)
-        title = f"{target.display_name}'s tank"
+        tank_tier = (wallet["tank_tier"] if mine else
+                     await asyncio.to_thread(cardlib.db_get_tank_tier, target.id))
+        look = card_theme.look(tank_tier)
+        tank_name = cardlib.TANK_TIERS[tank_tier]["name"]
+        # The tier badge names the tank on the image; the alt text says it.
+        title = f"{await _name(ctx, target)}'s tank"
+        alt_title = f"{title} ({tank_name})"
 
         def render(index):
-            return cardlist.page_file(stacks, index, title, stats)
+            return cardlist.page_file(stacks, index, title, stats, look,
+                                      alt_title)
 
         total = cardlist.page_count(stacks)
         if total == 1:
@@ -2039,17 +2152,28 @@ class Cards(commands.Cog):
         done = sum(p["complete"] for p in progress)
         earned = sum(cardlib.set_rating(p["set"])
                      for p in progress if p["complete"])
-        header = f"**{done}/{len(progress)}** complete"
+        stats = [(f"{done}/{len(progress)}", "Complete")]
         if earned:
-            header += f"\n**+{earned}** Rating"
-        embed = discord.Embed(
-            title=f"{'Your' if mine else discord.utils.escape_markdown(target.display_name) + chr(39) + 's'} sets",
-            description=header + "\n\n"
-                        + "\n".join(_set_line(p) for p in progress),
-            color=ctext.ACCENT)
-        embed.set_footer(text="Pick a set")
-        view = SetPickView(ctx.author.id, target, progress, set(owned), embed)
-        view.message = await ctx.followup.send(embed=embed, view=view)
+            stats.append((f"+{earned}", "Rating"))
+        rows = [[p["complete"],
+                 (p["set"]["name"], panels.ACCENT if p["complete"] else panels.WHITE),
+                 (p["owned"], p["total"]),
+                 f"{p['owned']}/{p['total']}",
+                 f"+{cardlib.set_rating(p['set'])}"]
+                for p in progress]
+        title = "Your sets" if mine else f"{await _name(ctx, target)}'s sets"
+        png = await asyncio.to_thread(
+            lambda: panels.to_png(panels.render_table(
+                title, stats, SET_COLS, rows, 0, None,
+                per_page=max(1, len(rows)), name_title=not mine)))
+        content = f"{done}/{len(progress)} sets complete" + (
+            f", +{earned} Rating" if earned else "")
+        alt = panels.table_alt(title, stats, SET_COLS, rows, 0,
+                               max(1, len(rows)))
+        view = SetPickView(ctx.author.id, target, progress, set(owned), png,
+                           content, alt)
+        view.message = await ctx.followup.send(
+            content=content, file=panels.as_file(png, "sets", alt), view=view)
 
     # ── /tank profile ────────────────────────────────────────────────────────
 
@@ -2066,46 +2190,70 @@ class Cards(commands.Cog):
         spec = cardlib.TANK_TIERS[tier]
         copies = sum(e["total"] for e in owned.values()) if owned else 0
 
-        embed = discord.Embed(title=f"{discord.utils.escape_markdown(ctx.author.display_name)}'s tank",
-                              color=ctext.ACCENT)
-        embed.add_field(name="Tank", value=f"{spec['name']} (Tier {tier})")
-        embed.add_field(name="Pearls", value=f"{wallet['pearls']:,}")
         reels_value = f"{wallet['reels']}/{spec['bank']}"
         if wallet["bait_reels"]:
             reels_value += f" + {wallet['bait_reels']} Bait"
-        embed.add_field(name="Reels", value=reels_value)
-        embed.add_field(
-            name="Cards",
-            value=f"{len(owned)}/{len(cs['cards'])} unique\n{copies} copies")
-        embed.add_field(name="Rating",
-                        value=f"{cardlib.collection_rating(owned):,}")
-        embed.add_field(name="Streak", value=f"{wallet['streak']} day"
-                        f"{'' if wallet['streak'] == 1 else 's'}")
-        if tier >= cardlib.STREAK_SAVE_TIER:
-            embed.add_field(name="Streak save",
-                            value=f"One missed day every {cardlib.STREAK_SAVE_DAYS} days")
-        embed.add_field(name="Pulled",
-                        value=f"{wallet['total_reeled']:,} all time")
+        limited = sum(1 for s in owned if cardlib.is_member_slug(s))
+        cards_value = f"{len(owned) - limited}/{len(cs['cards'])}"
+        rating = cardlib.collection_rating(owned)
+
+        # Long-term standing first, then collection, spending, and the daily streak.
+        tiles = [("Rating", f"{rating:,}"),
+                 ("Cards", cards_value)]
         progress = cardlib.set_progress(owned)
         if progress:
-            embed.add_field(
-                name="Sets",
-                value=f"{sum(p['complete'] for p in progress)}/{len(progress)}")
-        embed.add_field(
-            name="Passive Pearls",
-            value=ctext.passive_value(spec["trickle"]))
+            tiles.append(("Sets", f"{sum(p['complete'] for p in progress)}"
+                                  f"/{len(progress)}"))
+        tiles += [("Copies", f"{copies:,}"),
+                  ("Pulled", f"{wallet['total_reeled']:,}"),
+                  ("Reels", reels_value),
+                  ("Pearls", f"{wallet['pearls']:,}"),
+                  ("Passive Pearls", ctext.passive_value(spec["trickle"])),
+                  ("Streak", f"{wallet['streak']} day"
+                             f"{'' if wallet['streak'] == 1 else 's'}"),
+                  # Always shown, even at 0, so every tank fills the same four
+                  # rows and the depth meter beside them never changes height.
+                  (ctext.LIMITED, str(limited))]
+        if tier >= cardlib.STREAK_SAVE_TIER:
+            left = cardlib.streak_save_days_left(wallet.get("streak_save_age"))
+            tiles.append(("Streak save", "1/1 ready" if not left else
+                          f"0/1, back in {ctext.count(left, 'day')}"))
         if tier == cardlib.MAX_TANK:
-            embed.add_field(name="Bait bonus", value="+1 daily Reel")
-        embed.add_field(
-            name=f"Wishes ({len(wishes)}/{spec['wishes']})",
-            value=", ".join((cardlib.get_card(w) or {"name": w})["name"]
-                            for w in wishes) or "None",
-            inline=False)
+            tiles.append(("Bait bonus", "+1 daily Reel"))
+
+        note = None
         if tier < cardlib.MAX_TANK:
             nxt = cardlib.TANK_TIERS[tier + 1]
-            embed.set_footer(
-                text=f"Next: {nxt['name']} for {nxt['cost']:,} Pearls")
-        await ctx.followup.send(embed=embed)
+            note = panels.upgrade_note(nxt["name"], wallet["pearls"],
+                                       nxt["cost"])
+
+        standings = await asyncio.to_thread(cardlib.db_standings,
+                                            cardlib.STANDINGS_TTL)
+        place = cardlib.standing_rank(ctx.author.id, owned, standings)
+        # The tier badge names the tank on the image; the alt text says it.
+        subtitle = f"Rank: #{place}" if place else "Rank: Unranked"
+
+        name = await _name(ctx, ctx.author)
+        wish_rows = _wish_rows(wishes)
+        image = await asyncio.to_thread(
+            panels.render_profile,
+            f"{name}'s tank",
+            subtitle, tiles,
+            f"Wishes ({len(wishes)}/{spec['wishes']})", wish_rows,
+            note, card_theme.look(tier))
+        png = await asyncio.to_thread(panels.to_png, image)
+        content = (f"{cards_value} cards"
+                   + (f", {limited} {ctext.LIMITED}" if limited else "")
+                   + f", {rating:,} Rating, {wallet['pearls']:,} Pearls")
+        alt = panels.alt_text(
+            f"{name}'s tank, {spec['name']} (Tier {tier}), "
+            f"{subtitle}",
+            [(v, label) for label, v in tiles],
+            [panels.wish_alt(f"Wishes ({len(wishes)}/{spec['wishes']})", [],
+                             wish_rows, 0),
+             "".join(t for t, _ in note) if note else ""])
+        await ctx.followup.send(content=content,
+                                file=panels.as_file(png, "profile", alt))
 
     # ── /tank ping ───────────────────────────────────────────────────────────
 
@@ -2192,33 +2340,38 @@ class Cards(commands.Cog):
             return await ctx.followup.send(embed=_notice("No tanks yet"),
                                            ephemeral=True)
         cs = cardlib.load_card_set()
+        of = len(cs["cards"])
+        set_total = len(cardlib.set_progress({}))
         mine = next((r for r in standings if r["user"] == ctx.author.id), None)
-        total = (len(standings) - 1) // LEADERBOARD_SIZE + 1
 
-        page_list = []
-        for i in range(0, len(standings), LEADERBOARD_SIZE):
-            lines = []
-            for r in standings[i:i + LEADERBOARD_SIZE]:
-                member = ctx.guild.get_member(r["user"]) if ctx.guild else None
-                name = discord.utils.escape_markdown(member.display_name) if member else f"User {r['user']}"
-                lines.append(f"`{r['rank']:2}` **{name}**: "
-                             f"{r['rating']:,} Rating, "
-                             f"{r['uniques']}/{len(cs['cards'])}, "
-                             f"{r['copies']} copies")
-            embed = discord.Embed(title="Top tanks",
-                                  description="\n".join(lines),
-                                  color=ctext.ACCENT)
-            footer = f"Page {i // LEADERBOARD_SIZE + 1}/{total}"
-            if mine:
-                footer += f", you are #{mine['rank']} on {mine['rating']:,}"
-            embed.set_footer(text=footer)
-            page_list.append(pages.Page(embeds=[embed]))
+        ranks = await asyncio.to_thread(cardlib.db_get_ranks,
+                                        [r["user"] for r in standings])
+        names = await _names(ctx, [r["user"] for r in standings])
+        rows = []
+        for r in standings:
+            name = names[r["user"]]
+            limited = r.get("limited", 0)
+            color = panels.rank_text_color(ranks.get(r["user"]))
+            rows.append([
+                # Gold, silver, bronze; the number still says the place.
+                (str(r["rank"]), panels.MEDALS.get(r["rank"], panels.WHITE)),
+                (name, color),
+                f"{r['rating']:,}",
+                f"{r['uniques'] - limited}/{of}",
+                f"{r.get('sets', 0)}/{set_total}",
+                str(limited) if limited else "-",
+                f"{r['copies']:,}"])
 
-        if len(page_list) == 1:
-            return await ctx.followup.send(embed=page_list[0].embeds[0])
-        paginator = pages.Paginator(pages=page_list)
-        add_paginator_buttons(paginator)
-        await respond_paginator(paginator, ctx.interaction)
+        # An empty tank is not on the board; say so, as the profile does.
+        stats = [("Unranked", "Your rank")]
+        content = ""
+        if mine:
+            stats = [(f"#{mine['rank']}", "Your rank"),
+                      (f"{mine['rating']:,}", "Your rating")]
+            content = f"You're #{mine['rank']} with {mine['rating']:,} Rating"
+        await _send_table(ctx, "leaderboard", "Top tanks", stats,
+                          LEADERBOARD_COLS, rows, content=content,
+                          per_page=LEADERBOARD_SIZE)
 
     @card.command(
         name="fuse",
@@ -2545,26 +2698,31 @@ class Cards(commands.Cog):
                 embed=_notice(f"Nobody holds **{discord.utils.escape_markdown(card['name'])}** yet"),
                 ephemeral=True)
 
-        lines = []
-        for i, o in enumerate(owners[:OWNERS_SHOWN], 1):
-            member = ctx.guild.get_member(o["user"]) if ctx.guild else None
-            who = discord.utils.escape_markdown(member.display_name) if member else f"<@{o['user']}>"
-            best = _level_label(card, o["best"])
-            copies = ctext.count(o["copies"], "copy", "copies")
-            lines.append(f"`{i:2}` **{who}**: {copies}"
-                         + (f", Best {best}" if best else ""))
-        if len(owners) > OWNERS_SHOWN:
-            lines.append(f"-# +{len(owners) - OWNERS_SHOWN} more")
-
+        max_stars = cardlib.tier_max_stars(card)
+        shown = owners[:OWNERS_SHOWN]
+        ranks = await asyncio.to_thread(cardlib.db_get_ranks,
+                                        [o["user"] for o in shown])
+        places = _places(shown, lambda o: (o["copies"], o["best"]))
+        names = await _names(ctx, [o["user"] for o in shown])
+        rows = []
+        for place, o in zip(places, shown):
+            name = names[o["user"]]
+            rows.append([
+                (str(place), panels.MEDALS.get(place, panels.WHITE)),
+                (name, panels.rank_text_color(ranks.get(o["user"]))),
+                str(o["copies"]),
+                (o["best"], max_stars)])
+        more = len(owners) - OWNERS_SHOWN
         total = sum(o["copies"] for o in owners)
-        embed = discord.Embed(
-            title=f"{discord.utils.escape_markdown(card['name'])} ({ctext.count(len(owners), 'owner')})",
-            description="\n".join(lines),
-            color=_card_color(card))
-        embed.set_footer(text=_credit(
-            card, _tier_label(_tier_of(card)),
-            f"{total} in circulation"))
-        await ctx.followup.send(embed=embed)
+        stats = [(_tier_label(_tier_of(card)), "Rarity"),
+                 (str(len(owners)), ctext.plural(len(owners), "Owner")),
+                 (str(total), "In circulation")]
+        await _send_table(
+            ctx, "owners", card["name"], stats, OWNER_COLS, rows,
+            note=f"+{more} more" if more > 0 else None,
+            content=f"{card['name']}: {ctext.count(len(owners), 'owner')}, "
+                    f"{total} in circulation",
+            per_page=OWNERS_SHOWN, name_title=True)
 
     @card.command(name="list", description="View all cards")
     async def card_list(
@@ -2595,38 +2753,38 @@ class Cards(commands.Cog):
 
         have = sum(1 for e in entries if e["slug"] in owned)
         members = sum(1 for e in entries if e.get("member"))
-        header = (f"**{len(entries)}** Cards\nYou own {have}"
-                  + (f"\n{ctext.count(members, ctext.LIMITED + ' card')}"
-                     if members else "")
-                  + "\nRarest first")
 
-        page_list = []
-        for i in range(0, len(entries), POOL_PER_PAGE):
-            lines = []
-            for e in entries[i:i + POOL_PER_PAGE]:
-                mark = " ✓" if e["slug"] in owned else ""
-                if e.get("member"):
-                    if e["retired"]:
-                        tail = "Retired"
-                    elif e["minted"]:
-                        tail = f"Held by <@{e['owner']}>"
-                    else:
-                        tail = "Unminted"
-                    lines.append(f"`{ctext.LIMITED:9}` **{discord.utils.escape_markdown(e['name'])}**{mark}, {tail}")
-                else:
-                    lines.append(f"`{_tier_label(e['tier']):9}` "
-                                 f"**{e['name']}**{mark}")
-            embed = discord.Embed(
-                title="Pool",
-                description=header + "\n\n" + "\n".join(lines),
-                color=_card_color(entries[i]))
-            page_list.append(pages.Page(embeds=[embed]))
+        names = await _names(
+            ctx, {e["owner"] for e in entries
+                  if e.get("member") and e["minted"] and not e["retired"]})
+        rows = []
+        for e in entries:
+            status = ""
+            if e.get("member"):
+                if e["retired"]:
+                    status = "Retired"
+                elif e["minted"]:
+                    status = f"Held by {names[e['owner']]}"
+                # An unminted card has no holder; nothing follows its name.
+            row_tier = cardlist.display_tier(e)
+            name = [(e["name"], panels.tier_color(row_tier))]
+            if status:
+                name.append((f", {status}", panels.DIM))
+            rows.append([row_tier, name, e["slug"] in owned])
 
-        if len(page_list) == 1:
-            return await ctx.followup.send(embed=page_list[0].embeds[0])
-        paginator = pages.Paginator(pages=page_list)
-        add_paginator_buttons(paginator)
-        await paginator.respond(ctx.interaction)
+        stats = [(str(len(entries)), "Cards"), (str(have), "Owned")]
+        if members:
+            stats.append((str(members), ctext.LIMITED))
+        filters = [b for b in (
+            _tier_label(tier) if tier else None,
+            next((s["name"] for s in cardlib.load_card_set()["sets"]
+                  if s["id"] == card_set), None) if card_set else None,
+            show.capitalize() if show != "all" else None) if b]
+        title = "Pool" + (f": {', '.join(filters)}" if filters else "")
+        await _send_table(
+            ctx, "pool", title, stats, POOL_COLS, rows,
+            content=f"{len(entries)} cards, you own {have}",
+            per_page=POOL_PER_PAGE)
 
     @card.command(name="rates", description="View the odds")
     async def card_rates(self, ctx: discord.ApplicationContext):
@@ -2697,6 +2855,14 @@ class Cards(commands.Cog):
             return await ctx.followup.send(embed=_notice(
                 f"**{match['name']}** is already on your wishlist"))
         if outcome == "full":
+            # Wishes made before a tank lost slots are kept, so a list can sit
+            # over the limit; say how many must go before one can be added.
+            used = len(await asyncio.to_thread(cardlib.db_get_wishes, ctx.author.id))
+            if used > limit:
+                over = used - limit + 1
+                return await ctx.followup.send(embed=_notice(
+                    f"{used}/{limit} wish {ctext.plural(limit, 'slot')} used. "
+                    f"Remove {over} to add another"))
             return await ctx.followup.send(embed=_notice(
                 "Wish slot already used" if limit == 1
                 else f"All {limit} wish slots already used"))
@@ -2731,22 +2897,22 @@ class Cards(commands.Cog):
         wishes = await asyncio.to_thread(cardlib.db_get_wishes, ctx.author.id)
         wallet = await asyncio.to_thread(cardlib.db_get_wallet, ctx.author.id)
         limit = cardlib.wish_slots(wallet["tank_tier"])
-        if not wishes:
-            return await ctx.followup.send(embed=_notice(
-                f"No wishes. {ctext.count(limit, 'slot')} open"))
-        lines = []
-        for slug in wishes:
-            c = cardlib.get_card(slug)
-            if c:
-                lines.append(f"`{_tier_label(c['tier']):9}` {c['name']}")
         pct = int(cardlib.WISH_REDIRECT_CHANCE * 100)
-        embed = discord.Embed(
-            title=f"Wishes {len(wishes)}/{limit}",
-            description="\n".join(lines),
-            color=ctext.ACCENT)
-        embed.set_footer(
-            text=f"{pct}% chance to get a wishlisted card in a given tier")
-        await ctx.followup.send(embed=embed)
+        tier = wallet["tank_tier"]
+        stats = [(f"{len(wishes)}/{limit}", "Wishes")]
+        rows = _wish_rows(wishes)
+        tank_name = cardlib.TANK_TIERS[tier]["name"]
+        image = await asyncio.to_thread(
+            panels.render_wishes, "Your wishes", stats, rows, limit,
+            f"{pct}% chance to get a wishlisted card in a given tier",
+            card_theme.look(tier))
+        png = await asyncio.to_thread(panels.to_png, image)
+        await ctx.followup.send(
+            content=f"{len(wishes)}/{limit} wish {ctext.plural(limit, 'slot')} used",
+            file=panels.as_file(png, "wishes",
+                                panels.wish_alt(f"Your wishes ({tank_name})",
+                                                stats, rows, limit)),
+            ephemeral=True)
 
 
 def setup(client):
