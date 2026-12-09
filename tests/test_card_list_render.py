@@ -56,6 +56,15 @@ def test_copies_and_name_sorts_cover_every_stack():
         ("Ava", 0), ("Bob", 1), ("Bob", 0)]
 
 
+def test_stars_sort_puts_the_most_starred_first():
+    entries = [(card("zeph", "rare"), entry(**{"0": 1, "2": 1})),
+               (card("anni", "mythic"), entry(**{"1": 1})),
+               (card("abe", "rare"), entry(**{"2": 3}))]
+    by_stars = cardlist.build_stacks(entries, "stars")
+    assert [(s.card["slug"], s.star) for s in by_stars] == [
+        ("abe", 2), ("zeph", 2), ("anni", 1), ("zeph", 0)]
+
+
 def test_a_multi_page_list_keeps_one_page_height():
     entries = [(card(f"c{i}", "rare"), entry(**{"0": 1}))
                for i in range(cardlist.ROWS_PER_PAGE + 3)]
