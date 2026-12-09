@@ -171,7 +171,7 @@ def _format_from_snapshot(answers: dict, sections: list[dict], *, show_blank: bo
                 if not show_blank:
                     continue
                 value = "No response"
-            elif q.get("id") in ("ign", "hh_ign_rank"):
+            else:
                 value = discord.utils.escape_markdown(value)
             blocks.append(f"**{q.get('label') or q.get('id')}**\n{value}")
         if not blocks:
@@ -201,7 +201,7 @@ def _format_hammerhead_sections(answers: dict, questions=None) -> list[str]:
         value = answers.get(key, "")
         if not value:
             value = "No response"
-        elif key == "hh_ign_rank":
+        else:
             value = discord.utils.escape_markdown(str(value))
         label = HAMMERHEAD_GENERAL_LABELS.get(key, key)
         blocks.append(f"**{label}**\n{value}")
@@ -223,6 +223,8 @@ def _format_hammerhead_sections(answers: dict, questions=None) -> list[str]:
             value = answers.get(key, "")
             if not value:
                 value = "No response"
+            else:
+                value = discord.utils.escape_markdown(str(value))
             label = task_cfg["labels"].get(key, key)
             blocks.append(f"**{label}**\n{value}")
         if blocks:
@@ -235,6 +237,8 @@ def _format_hammerhead_sections(answers: dict, questions=None) -> list[str]:
         value = answers.get(key, "")
         if not value:
             value = "No response"
+        else:
+            value = discord.utils.escape_markdown(str(value))
         label = HAMMERHEAD_FINAL_LABELS.get(key, key)
         blocks.append(f"**{label}**\n{value}")
     if blocks:
@@ -261,14 +265,14 @@ def _format_answers(answers: dict, app_type: str, questions=None) -> str:
         value = answers.get(key, "")
         if not value:
             continue
-        if key == "ign":
-            value = discord.utils.escape_markdown(str(value))
+        value = discord.utils.escape_markdown(str(value))
         label = labels.get(key, key)
         blocks.append(f"**{label}**\n{value}")
 
     # Include any extra keys not in the predefined order
     for key, value in answers.items():
         if key not in order and value:
+            value = discord.utils.escape_markdown(str(value))
             label = labels.get(key, key)
             blocks.append(f"**{label}**\n{value}")
 
