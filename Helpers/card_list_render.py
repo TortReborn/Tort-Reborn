@@ -123,6 +123,8 @@ def _sort_key(sort: str):
                           s.card["name"].lower())
     if sort == "name":
         return lambda s: (s.card["name"].lower(), -s.star)
+    if sort == "stars":
+        return lambda s: (-s.star, _tier_index(s.card), s.card["name"].lower())
     return lambda s: (_tier_index(s.card), -s.star, s.card["name"].lower())
 
 

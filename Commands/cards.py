@@ -2029,6 +2029,7 @@ class Cards(commands.Cog):
             str, description="Order",
             required=False, default="tier",
             choices=[discord.OptionChoice("Tier", "tier"),
+                     discord.OptionChoice("Stars", "stars"),
                      discord.OptionChoice("Copies", "copies"),
                      discord.OptionChoice("Name", "name")]),
     ):
