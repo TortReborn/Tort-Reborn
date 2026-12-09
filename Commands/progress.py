@@ -82,8 +82,8 @@ class Progress(commands.Cog):
         self,
         ctx: discord.ApplicationContext,
         name: discord.Option(str, "Player name", required=True),
-        character: discord.Option(str, "Character; defaults to the most complete one",
-                                   required=False, default=None, autocomplete=character_choices),
+        character: discord.Option(str, "Character; pick from the list",
+                                   required=True, autocomplete=character_choices),
     ):
         await ctx.defer()
         player = await asyncio.to_thread(PlayerStats, name, 7, False)
