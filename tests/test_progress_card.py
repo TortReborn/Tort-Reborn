@@ -96,6 +96,27 @@ def test_class_and_level_share_a_tile_row():
     assert 14 + longest + 8 + f.getlength("Lv 121") + 14 <= tw
 
 
+PRIVATE_CHAR = {"type": "MAGE", "reskin": None, "nickname": None, "level": 120,
+                "contentCompletion": None, "quests": None, "discoveries": None, "caves": None,
+                "worldEvents": None, "professions": None, "dungeons": None,
+                "raids": {"list": {"The Canyon Colossus": 3}}}
+
+
+def test_private_fields_read_private_not_zero():
+    assert pc.hidden(PRIVATE_CHAR, "quests") and not pc.hidden(PRIVATE_CHAR, "raids")
+    assert pc.character_label(PRIVATE_CHAR) == "Mage · Lv 120 · Private"
+    # Level breaks ties, so a private 120 sorts above a private 1.
+    low = dict(PRIVATE_CHAR, level=1)
+    assert [c for c, _ in pc.sorted_characters({"low": low, "high": PRIVATE_CHAR})] == ["high", "low"]
+
+
+def test_private_character_renders(monkeypatch):
+    _offline(monkeypatch)
+    chars = {"p": PRIVATE_CHAR}
+    assert pc.render_progress_card(_player(chars), PRIVATE_CHAR).size == (pc.CARD_W, pc.CARD_H)
+    assert pc.render_overview_card(_player(chars)).size == (pc.CARD_W, pc.OVERVIEW_H)
+
+
 def test_menu_lists_overview_then_characters():
     select = cmd.CharacterSelect(_player(CHARS), "c")
     assert [o.value for o in select.options] == [cmd.OVERVIEW, "b", "c", "a"]

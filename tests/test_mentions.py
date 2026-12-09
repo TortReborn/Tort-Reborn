@@ -88,6 +88,22 @@ def test_progress_reports_an_unknown_player():
     assert "Could not find" in ctx.followup.send.await_args.kwargs["embed"].description
 
 
+def test_progress_says_when_characters_are_private():
+    import Commands.progress as progress
+
+    for characters, expected in ((None, "keeps their characters private"), ({}, "no characters yet")):
+        ctx = MagicMock(defer=AsyncMock(), followup=MagicMock(send=AsyncMock()))
+        found = SimpleNamespace(error=False, characters=characters)
+        original = progress.PlayerStats
+        progress.PlayerStats = lambda *_args: found
+        try:
+            cog = progress.Progress(MagicMock())
+            asyncio.run(cog.progress.callback(cog, ctx, "hiarta"))
+        finally:
+            progress.PlayerStats = original
+        assert expected in ctx.followup.send.await_args.kwargs["embed"].description
+
+
 def test_log_batches_send_with_no_mentions(monkeypatch):
     """The send sits in a try/except, so a mistake here would lose every log line quietly."""
     from Helpers import logger

@@ -124,9 +124,16 @@ class Progress(commands.Cog):
                                     ephemeral=True)
             return
         if not player.characters:
-            await ctx.followup.send(
-                embed=_error(f"**{safe_name}** has no characters to show, or their profile is private."),
-                ephemeral=True)
+            # The API sends null when the player hides their characters, and
+            # an empty list when there are none.
+            if player.characters is None:
+                embed = discord.Embed(title=':lock: Characters are private',
+                                      description=f"**{safe_name}** keeps their characters private, "
+                                                  "so there's no progress to show.",
+                                      color=0x8ea3cc)
+            else:
+                embed = _error(f"**{safe_name}** has no characters yet.")
+            await ctx.followup.send(embed=embed, ephemeral=True)
             return
 
         card = await asyncio.to_thread(_overview_file, player)

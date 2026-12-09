@@ -107,6 +107,14 @@ def class_name(ch: Dict) -> str:
     return (ch.get("type") or "Unknown").title()
 
 
+PRIVATE = "Private"
+
+
+def hidden(ch: Dict, key: str) -> bool:
+    """A field the player has made private: the API sends it as null."""
+    return ch.get(key) is None
+
+
 def completion(ch: Dict) -> int:
     return ch.get("contentCompletion") or 0
 
@@ -116,8 +124,10 @@ def percent(n: int, total: int) -> int:
 
 
 def sorted_characters(characters: Dict[str, Dict]) -> List[Tuple[str, Dict]]:
-    """Characters by content completion, most complete first."""
-    return sorted(characters.items(), key=lambda kv: completion(kv[1]), reverse=True)
+    """Characters by content completion, most complete first; level breaks
+    ties, so private characters still come in a sensible order."""
+    return sorted(characters.items(), key=lambda kv: (completion(kv[1]), kv[1].get("level") or 0),
+                  reverse=True)
 
 
 def character_label(ch: Dict) -> str:
@@ -125,7 +135,8 @@ def character_label(ch: Dict) -> str:
     name = class_name(ch)
     if ch.get("nickname"):
         name = f"{ch['nickname']} ({name})"
-    return f"{name} · Lv {ch.get('level') or 1} · {percent(completion(ch), MAX['content'])}%"
+    done = PRIVATE if hidden(ch, "contentCompletion") else f"{percent(completion(ch), MAX['content'])}%"
+    return f"{name} · Lv {ch.get('level') or 1} · {done}"
 
 
 def is_complete(ch: Dict) -> bool:
@@ -189,8 +200,13 @@ def _header(draw, ch):
 
 
 def _tile(card, draw, x, y, w, h, label, n, total):
+    """A stat out of its maximum; `n` None means the player hid it."""
     _rect(card, (x, y, x + w - 1, y + h - 1), TILE)
     draw.text((x + 16, y + 8), label, font=_font(26), fill=ACCENT)
+    if n is None:
+        draw.text((x + 16, y + 36), PRIVATE, font=_font(28), fill=DIM)
+        _bar(card, x + 16, y + h - 16, w - 32, 10, 0, total)
+        return
     text = f"{n:,} / {total:,}"
     f = _canvas._fit_font(text, draw, GAME, 28, w - 32, min_size=22)
     draw.text((x + 16, y + 36), text, font=f, fill=DONE if n >= total else WHITE)
@@ -198,9 +214,11 @@ def _tile(card, draw, x, y, w, h, label, n, total):
 
 
 def _heading(draw, x, y, label, n, total):
+    """A section label and its count; `n` None means the player hid it."""
     f = _font(26)
     draw.text((x, y), label, font=f, fill=ACCENT)
-    draw.text((x + draw.textlength(label, font=f) + 12, y), f"{n}/{total}", font=f, fill=WHITE)
+    draw.text((x + draw.textlength(label, font=f) + 12, y),
+              PRIVATE if n is None else f"{n}/{total}", font=f, fill=DIM if n is None else WHITE)
 
 
 def _right_column(card, draw, ch, target):
@@ -210,20 +228,25 @@ def _right_column(card, draw, ch, target):
     panel_h = 80
     _rect(card, (X0, PANEL_Y, X1, PANEL_Y + panel_h), TILE)
     draw.text((X0 + 18, PANEL_Y + 10), "Content completion", font=_font(30), fill=ACCENT)
-    draw.text((X1 - 18, PANEL_Y + 8), f"{percent(cc, MAX['content'])}%", font=_font(38),
-              fill=DONE if cc >= MAX["content"] else WHITE, anchor="ra")
-    draw.text((X1 - 150, PANEL_Y + 14), f"{cc:,} / {MAX['content']:,}", font=_font(26),
-              fill=DIM, anchor="ra")
+    if hidden(ch, "contentCompletion"):
+        draw.text((X1 - 18, PANEL_Y + 8), PRIVATE, font=_font(38), fill=DIM, anchor="ra")
+    else:
+        draw.text((X1 - 18, PANEL_Y + 8), f"{percent(cc, MAX['content'])}%", font=_font(38),
+                  fill=DONE if cc >= MAX["content"] else WHITE, anchor="ra")
+        draw.text((X1 - 150, PANEL_Y + 14), f"{cc:,} / {MAX['content']:,}", font=_font(26),
+                  fill=DIM, anchor="ra")
     _bar(card, X0 + 18, PANEL_Y + 50, W - 36, 16, cc, MAX["content"])
 
-    profs = ch.get("professions") or {}
-    prof_total = sum((profs.get(k) or {}).get("level", 1) for k in PROFS)
+    def stat(key, count=lambda v: v):
+        return None if hidden(ch, key) else count(ch[key])
+
     tiles = [("Combat", ch.get("level") or 1, MAX["combat"]),
-             ("Professions", prof_total, MAX["prof"] * len(PROFS)),
-             ("Quests", len(ch.get("quests") or []), MAX["quests"]),
-             ("Discoveries", ch.get("discoveries") or 0, MAX["discoveries"]),
-             ("Caves", ch.get("caves") or 0, MAX["caves"]),
-             ("World events", ch.get("worldEvents") or 0, MAX["world_events"])]
+             ("Professions", stat("professions", lambda p: sum(
+                 (p.get(k) or {}).get("level", 1) for k in PROFS)), MAX["prof"] * len(PROFS)),
+             ("Quests", stat("quests", len), MAX["quests"]),
+             ("Discoveries", stat("discoveries"), MAX["discoveries"]),
+             ("Caves", stat("caves"), MAX["caves"]),
+             ("World events", stat("worldEvents"), MAX["world_events"])]
     gap, th = 14, 90
     tiles_y = PANEL_Y + panel_h + 16
     tw = (W - 2 * gap) // 3
@@ -239,7 +262,8 @@ def _right_column(card, draw, ch, target):
 
     y = tiles_end + section
     done_raids = set((ch.get("raids") or {}).get("list") or {})
-    _heading(draw, X0, y, "Raids", sum(name in done_raids for name, _ in RAIDS), len(RAIDS))
+    _heading(draw, X0, y, "Raids", None if hidden(ch, "raids") else
+             sum(name in done_raids for name, _ in RAIDS), len(RAIDS))
     cw = (W - 4 * 12) // 5
     for i, (name, short) in enumerate(RAIDS):
         _pill(card, draw, X0 + i * (cw + 12), y + head, cw, raid_h, short, name in done_raids,
@@ -252,7 +276,8 @@ def _right_column(card, draw, ch, target):
     pgap = 8
     pw = (W - 9 * pgap) // 10
     for label, items in rows:
-        _heading(draw, X0, y, label, sum(ok for _, ok in items), len(items))
+        _heading(draw, X0, y, label, None if hidden(ch, "dungeons") else
+                 sum(ok for _, ok in items), len(items))
         for i, (short, ok) in enumerate(items):
             _pill(card, draw, X0 + i * (pw + pgap), y + head, pw, pill_h, short, ok,
                   size=20, tick_h=18, space=4)
@@ -266,6 +291,9 @@ def _professions(card, draw, ch, top):
     draw.line((bx0, top, bx1, top), fill=(255, 255, 255, 40), width=2)
     y = top + 16
     draw.text((bx0, y), "Professions", font=_font(26), fill=ACCENT)
+    private = hidden(ch, "professions")
+    if private:
+        draw.text((bx0 + _font(26).getlength("Professions") + 12, y), PRIVATE, font=_font(26), fill=DIM)
     gap, ch_h = 12, 46
     cw = (bx1 - bx0 - 5 * gap) // 6
     longest = max(PROF_NAMES.values(), key=lambda t: _font(22).getlength(t))
@@ -277,9 +305,10 @@ def _professions(card, draw, ch, top):
         lv = (profs.get(k) or {}).get("level", 1)
         _rect(card, (x, yy, x + cw - 1, yy + ch_h - 1), TILE, 8)
         draw.text((x + 10, yy + 5), PROF_NAMES[k], font=name_font, fill=WHITE if lv > 1 else DIM)
-        draw.text((x + cw - 10, yy + 5), str(lv), font=_font(22),
-                  fill=DONE if lv >= MAX["prof"] else (ACCENT if lv > 1 else DIM), anchor="ra")
-        _bar(card, x + 10, yy + ch_h - 12, cw - 20, 6, lv, MAX["prof"])
+        if not private:
+            draw.text((x + cw - 10, yy + 5), str(lv), font=_font(22),
+                      fill=DONE if lv >= MAX["prof"] else (ACCENT if lv > 1 else DIM), anchor="ra")
+        _bar(card, x + 10, yy + ch_h - 12, cw - 20, 6, 0 if private else lv, MAX["prof"])
 
 
 def _player_column(player, height: int):
@@ -326,12 +355,12 @@ def _character_tile(card, draw, x, y, w, h, ch):
         draw.text((x + 14, y + 39), class_name(ch), font=_font(INFO_PX), fill=DIM)
     draw.text((x + w - 14, y + 39), f"Lv {ch.get('level') or 1}", font=_font(INFO_PX),
               fill=WHITE, anchor="ra")
-    pct_text = f"{percent(cc, MAX['content'])}%"
-    pct_w = _font(20).getlength("100%")
+    private = hidden(ch, "contentCompletion")
+    pct_w = _font(20).getlength(PRIVATE if private else "100%")
     bar_y = y + h - 20
     _bar(card, x + 14, bar_y, w - 28 - pct_w - 10, 8, cc, MAX["content"])
-    draw.text((x + w - 14, bar_y + 4), pct_text, font=_font(20),
-              fill=DONE if done else WHITE, anchor="rm")
+    draw.text((x + w - 14, bar_y + 4), PRIVATE if private else f"{percent(cc, MAX['content'])}%",
+              font=_font(20), fill=DIM if private else (DONE if done else WHITE), anchor="rm")
 
 
 def render_overview_card(player) -> Image.Image:
