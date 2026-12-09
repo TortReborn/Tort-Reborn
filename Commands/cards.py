@@ -566,8 +566,7 @@ class SetPickView(discord.ui.View):
         self.landing_alt = landing_alt
         self.message = None
         self.pick.options = [discord.SelectOption(
-            label="Sets", value=LANDING, description="Back to every set",
-            emoji="\N{OPEN FILE FOLDER}")]
+            label="Sets", value=LANDING, description="Back to every set")]
         self.pick.options += [
             discord.SelectOption(
                 label=p["set"]["name"], value=p["set"]["id"],
@@ -595,8 +594,10 @@ class SetPickView(discord.ui.View):
     @discord.ui.select(placeholder="Open set", min_values=1, max_values=1)
     async def pick(self, select: discord.ui.Select,
                    interaction: discord.Interaction):
+        # One edit per swap. Discord briefly stretches the old image into the
+        # new one's frame while the new one loads; clearing it first instead
+        # leaves an empty message for longer, which reads worse.
         if select.values[0] == LANDING:
-            # attachments=[] drops the spread image the set page attached.
             return await interaction.response.edit_message(
                 content=self.landing_content, embed=None,
                 file=panels.as_file(self.landing_png, "sets", self.landing_alt),
@@ -611,7 +612,8 @@ class SetPickView(discord.ui.View):
         png = await asyncio.to_thread(
             lambda: panels.to_png(panels.render_set(
                 s["name"], stats, cards, self.owned)))
-        # The image dims what is missing; the words name it.
+        # The image dims what is missing; only the alt text names it, for
+        # screen readers.
         who = "You" if self.target.id == self.owner_id else self.target.display_name
         if p["complete"]:
             state = f"{who}: complete"
@@ -620,7 +622,7 @@ class SetPickView(discord.ui.View):
             state = f"{who}: missing {names}"
         alt = panels.alt_text(s["name"], stats, [state])
         await interaction.edit_original_response(
-            content=discord.utils.escape_markdown(state), embed=None,
+            content=None, embed=None,
             file=panels.as_file(png, "set", alt), attachments=[], view=self)
 
 
