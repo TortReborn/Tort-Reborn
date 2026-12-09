@@ -309,42 +309,45 @@ def render_progress_card(player, ch: Dict) -> Image.Image:
 
 
 OVERVIEW_H = 720
-CHAR_GAP, CHAR_TILE_H = 12, 80
+CHAR_COLS, CHAR_GAP, CHAR_TILE_H = 3, 12, 92
+INFO_PX = 18   # "Dark Wizard" and "Lv 121" share a tile's middle row
 
 
 def _character_tile(card, draw, x, y, w, h, ch):
-    """One character: name and level, the class under a nickname, and its
-    content completion as a percentage and a bar."""
+    """One character in three rows: the nickname or class; the class (under
+    a nickname) and level; content completion as a bar and a percentage."""
     _rect(card, (x, y, x + w - 1, y + h - 1), TILE)
     cc = completion(ch)
     done = cc >= MAX["content"]
-    lv = f"Lv {ch.get('level') or 1}"
-    lv_w = draw.textlength(lv, font=_font(22))
     name = ch.get("nickname") or class_name(ch)
-    name_font = _canvas._fit_font(name, draw, GAME, 24, w - 32 - lv_w - 12, min_size=16)
-    draw.text((x + 14, y + 8), name, font=name_font, fill=WHITE)
-    draw.text((x + w - 14, y + 8), lv, font=_font(22), fill=WHITE, anchor="ra")
+    draw.text((x + 14, y + 8), name, fill=WHITE,
+              font=_canvas._fit_font(name, draw, GAME, 24, w - 28, min_size=16))
     if ch.get("nickname"):
-        draw.text((x + 14, y + 36), class_name(ch), font=_font(20), fill=DIM)
-    draw.text((x + w - 14, y + 36), f"{percent(cc, MAX['content'])}%", font=_font(20),
-              fill=DONE if done else WHITE, anchor="ra")
-    _bar(card, x + 14, y + h - 14, w - 28, 8, cc, MAX["content"])
+        draw.text((x + 14, y + 39), class_name(ch), font=_font(INFO_PX), fill=DIM)
+    draw.text((x + w - 14, y + 39), f"Lv {ch.get('level') or 1}", font=_font(INFO_PX),
+              fill=WHITE, anchor="ra")
+    pct_text = f"{percent(cc, MAX['content'])}%"
+    pct_w = _font(20).getlength("100%")
+    bar_y = y + h - 20
+    _bar(card, x + 14, bar_y, w - 28 - pct_w - 10, 8, cc, MAX["content"])
+    draw.text((x + w - 14, bar_y + 4), pct_text, font=_font(20),
+              fill=DONE if done else WHITE, anchor="rm")
 
 
 def render_overview_card(player) -> Image.Image:
-    """Every character on one card, most complete first, two to a row.
+    """Every character on one card, most complete first, three to a row.
     Tiles keep their size; a long list makes the card taller. Blocking."""
     chars = [ch for _, ch in sorted_characters(player.characters)]
-    rows = max(1, math.ceil(len(chars) / 2))
+    rows = max(1, math.ceil(len(chars) / CHAR_COLS))
     th = CHAR_TILE_H
     list_bottom = PANEL_Y + rows * th + (rows - 1) * CHAR_GAP
     card, draw, _ = _player_column(player, max(OVERVIEW_H, list_bottom + INNER + GUTTER))
 
     draw.text((X0, BASELINE), "Characters", font=_font(TITLE_PX), fill=WHITE, anchor="ls")
     draw.text((X1, BASELINE), str(len(chars)), font=_font(LV_PX), fill=WHITE, anchor="rs")
-    tw = (W - CHAR_GAP) // 2
+    tw = (W - (CHAR_COLS - 1) * CHAR_GAP) // CHAR_COLS
     for i, ch in enumerate(chars):
-        x = X0 + (i % 2) * (tw + CHAR_GAP)
-        y = PANEL_Y + (i // 2) * (th + CHAR_GAP)
+        x = X0 + (i % CHAR_COLS) * (tw + CHAR_GAP)
+        y = PANEL_Y + (i // CHAR_COLS) * (th + CHAR_GAP)
         _character_tile(card, draw, x, y, tw, th, ch)
     return card

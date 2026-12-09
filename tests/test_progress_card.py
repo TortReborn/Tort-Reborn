@@ -89,6 +89,13 @@ def test_overview_grows_for_long_lists(monkeypatch):
     assert pc.render_overview_card(_player(many)).height > pc.OVERVIEW_H
 
 
+def test_class_and_level_share_a_tile_row():
+    tw = (pc.W - (pc.CHAR_COLS - 1) * pc.CHAR_GAP) // pc.CHAR_COLS
+    f = pc._font(pc.INFO_PX)
+    longest = max(f.getlength(n) for n in list(pc.RESKIN.values()) + pc.CLASSES)
+    assert 14 + longest + 8 + f.getlength("Lv 121") + 14 <= tw
+
+
 def test_menu_lists_overview_then_characters():
     select = cmd.CharacterSelect(_player(CHARS), "c")
     assert [o.value for o in select.options] == [cmd.OVERVIEW, "b", "c", "a"]
