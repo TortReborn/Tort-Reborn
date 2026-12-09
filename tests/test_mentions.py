@@ -76,16 +76,16 @@ def test_chunked_application_text_keeps_its_mention_rule(length):
 def test_progress_reports_an_unknown_player():
     import Commands.progress as progress
 
-    message = MagicMock(defer=AsyncMock(), respond=AsyncMock())
+    ctx = MagicMock(defer=AsyncMock(), followup=MagicMock(send=AsyncMock()))
     missing = SimpleNamespace(error=True)
     original = progress.PlayerStats
     progress.PlayerStats = lambda *_args: missing
     try:
         cog = progress.Progress(MagicMock())
-        asyncio.run(cog.progress.callback(cog, message, "Nobody"))
+        asyncio.run(cog.progress.callback(cog, ctx, "Nobody", None))
     finally:
         progress.PlayerStats = original
-    assert "Could not find" in message.respond.await_args.kwargs["embed"].description
+    assert "Could not find" in ctx.followup.send.await_args.kwargs["embed"].description
 
 
 def test_log_batches_send_with_no_mentions(monkeypatch):
