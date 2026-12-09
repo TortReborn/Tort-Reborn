@@ -994,7 +994,7 @@ async def test_the_leaderboard_shows_shared_ranks_from_one_scan(monkeypatch):
     # Medals follow the place, so both players sharing second get silver.
     assert [row[0][1] for row in drawn[0]][:3] == [
         cmd.panels.MEDALS[1], cmd.panels.MEDALS[2], cmd.panels.MEDALS[2]]
-    assert sent[0]["content"] == "You're #4 with 5 Rating"
+    assert sent[0].get("content") is None
     assert heads[0] == [("#4", "Your rank"), ("5", "Your rating")]
     assert len(scans) == 1
 
