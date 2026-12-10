@@ -361,6 +361,7 @@ class PublishBotPanels(commands.Cog):
         self._loops = 0
         self._live_shown: dict[int, tuple] = {}   # panel id -> (revision, live values) on Discord
         self._live_errors: dict[int, str] = {}
+        self._redrawing = asyncio.Lock()  # the loop and refresh_live_now must not redraw at once
 
     # ---- Loop ----
 
@@ -387,10 +388,17 @@ class PublishBotPanels(commands.Cog):
                 break
             await self._run(job)
 
-        try:
-            await self._refresh_live()
-        except Exception as e:
-            log(ERROR, f"Checking live panels failed: {e}", context="publish_bot_panels")
+        await self.refresh_live_now()
+
+    async def refresh_live_now(self):
+        """Redraw panels whose live values changed. The loop does this every
+        tick; a member's action (a tome request or priority move) calls it so
+        the panel doesn't lag behind their reply."""
+        async with self._redrawing:
+            try:
+                await self._refresh_live()
+            except Exception as e:
+                log(ERROR, f"Checking live panels failed: {e}", context="publish_bot_panels")
 
     async def _refresh_live(self):
         jobs = await asyncio.to_thread(_live_panels)

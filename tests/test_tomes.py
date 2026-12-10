@@ -71,7 +71,8 @@ QUEUE_ROWS = [
 ]
 QUEUE_TEXT = """__**Give when available**__
 \u2764\ufe0f <@101>: 3
-\u2764\ufe0f <@102>: 3
+\u2764\ufe0f <@102>: 2
+\U0001F9E1 <@102>: 1
 \U0001F9E1 `Cy`: 5
 
 __**Give when full**__
@@ -81,7 +82,7 @@ __**Give if no other option**__
 \U0001F9E1 <@105>: 20"""
 
 
-def test_queue_text_reads_in_serving_order_with_one_line_a_member():
+def test_queue_text_reads_in_serving_order_with_one_line_per_member_and_priority():
     assert tomes.queue_text(QUEUE_ROWS) == QUEUE_TEXT
     assert tomes.queue_text([]) == "Nothing is waiting."
 
@@ -354,3 +355,185 @@ def test_very_low_is_served_and_listed_after_low(temp_db):
     made = _ask(temp_db, 'war', 1, wars=tomes.wars_needed(10), priority='very_low')
     c.execute('SELECT priority FROM tome_requests WHERE id = %s', (made['id'],))
     assert c.fetchone()[0] == 'very_low'
+
+
+def test_every_other_priority_is_offered():
+    assert tomes.other_priorities("medium") == ["very_low", "low", "high", "very_high"]
+    assert tomes.other_priorities("very_low") == ["low", "medium", "high", "very_high"]
+
+
+def _requests(db):
+    db.cursor.execute("SELECT id, kind, count, given, priority, shells_spent, created_at FROM tome_requests ORDER BY id")
+    return db.cursor.fetchall()
+
+
+def _move(db, from_priority, count, to_priority):
+    return tomes.move_tomes(db, uuid=UUID, discord_id=DISCORD, ign="Thundderr",
+                            from_priority=from_priority, count=count, to_priority=to_priority)
+
+
+def test_totals_add_up_a_members_requests_by_priority(temp_db):
+    _shells(temp_db, 100)
+    _ask(temp_db, "raid", 3, priority="medium")
+    _ask(temp_db, "raid", 1, priority="medium")
+    _ask(temp_db, "war", 2, wars=100, priority="high")
+    assert tomes.priority_totals(temp_db.cursor, UUID) == [("high", 2), ("medium", 4)]
+
+
+def test_moving_a_whole_priority_just_changes_it(temp_db):
+    _shells(temp_db, 100)
+    a = _ask(temp_db, "raid", 3, priority="medium")["id"]
+    b = _ask(temp_db, "raid", 1, priority="medium")["id"]
+    assert _move(temp_db, "medium", 4, "very_high") == 4
+    assert [(r[0], r[2], r[4]) for r in _requests(temp_db)] == [(a, 3, "very_high"), (b, 1, "very_high")]
+    c = temp_db.cursor
+    c.execute("SELECT request_id, note FROM tome_events WHERE action = 'moved' ORDER BY request_id")
+    assert c.fetchall() == [(a, "Medium to Very High priority"), (b, "Medium to Very High priority")]
+    c.execute("SELECT action FROM audit_log ORDER BY id DESC LIMIT 1")
+    assert c.fetchone()[0] == "Moved 4 of Thundderr's tomes from Medium to Very High priority"
+
+
+def test_moving_part_takes_the_newest_first_and_splits_keeping_age_and_shells(temp_db):
+    _shells(temp_db, 100)
+    old = _ask(temp_db, "raid", 3, priority="medium")   # tomes 1-3: 10 + 10 + 10
+    new = _ask(temp_db, "raid", 2, priority="medium")   # tomes 4-5: 10 + 20
+    c = temp_db.cursor
+    c.execute("UPDATE tome_requests SET created_at = NOW() - INTERVAL '2 days' WHERE id = %s", (old["id"],))
+    assert _move(temp_db, "medium", 3, "high") == 3     # all of the newer request, then 1 of the older
+    rows = {r[0]: r for r in _requests(temp_db)}
+    assert rows[new["id"]][2:6] == (2, 0, "high", 30)
+    assert rows[old["id"]][2:6] == (2, 0, "medium", 20)
+    split = [r for rid, r in rows.items() if rid not in (old["id"], new["id"])]
+    assert len(split) == 1 and split[0][1:6] == ("raid", 1, 0, "high", 10)
+    assert split[0][6] == rows[old["id"]][6]            # keeps its place in the queue
+    # every part still refunds what was paid for it
+    assert sum(tomes.raid_refund(r[2], r[3], r[5]) for r in rows.values()) == 60
+    c.execute("SELECT note FROM tome_events WHERE action = 'moved' AND request_id = %s", (old["id"],))
+    assert c.fetchone()[0] == f"1 of 3 tomes split off to request #{split[0][0]}, Medium to High priority"
+    assert tomes.priority_totals(c, UUID) == [("high", 3), ("medium", 2)]
+
+
+def test_a_partly_given_request_splits_only_what_is_left(temp_db):
+    _shells(temp_db, 100)
+    made = _ask(temp_db, "raid", 3, priority="low")     # 30 shells
+    temp_db.cursor.execute("UPDATE tome_requests SET given = 1 WHERE id = %s", (made["id"],))
+    _move(temp_db, "low", 1, "very_low")
+    rows = _requests(temp_db)
+    assert [r[2:6] for r in rows] == [(2, 1, "low", 20), (1, 0, "very_low", 10)]
+    assert sum(tomes.raid_refund(r[2], r[3], r[5]) for r in rows) == 20
+
+
+def test_moves_that_cant_happen_are_refused(temp_db):
+    _ask(temp_db, "war", 2, wars=100, priority="low")
+    with pytest.raises(tomes.TomeError, match="different priority"):
+        _move(temp_db, "low", 1, "low")
+    with pytest.raises(tomes.TomeError, match="Pick a priority"):
+        _move(temp_db, "urgent", 1, "low")
+    with pytest.raises(tomes.TomeError, match="You have 2 tomes at Low"):
+        _move(temp_db, "low", 3, "high")
+    with pytest.raises(tomes.TomeError, match="You have 0 tomes at High"):
+        _move(temp_db, "high", 1, "low")
+    with pytest.raises(tomes.TomeError, match="at least one"):
+        _move(temp_db, "low", 0, "high")
+    assert [r[4] for r in _requests(temp_db)] == ["low"]
+
+
+def test_priority_button_asks_the_priority_then_one_form_of_dropdowns():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import discord
+    from Commands.generate import PANEL_ACTIONS
+    from Commands.tomes import TOME_PRIORITY_BUTTON_ID, FromPriorityView, MoveModal, TomePriorityView, _Move
+
+    assert PANEL_ACTIONS[TOME_PRIORITY_BUTTON_ID].label == "Change priority"
+    assert TomePriorityView.__view_children_items__
+
+    def picked(item, value):  # what a submitted form hands back
+        if isinstance(item, discord.ui.Select):
+            item._interaction, item._selected_values = SimpleNamespace(data={}), [value]
+        else:
+            item.value = value
+
+    async def walk():
+        move = _Move(UUID, DISCORD, "x", [("very_high", 30), ("high", 1), ("medium", 4)])
+        view = FromPriorityView(move)
+        labels = [o.label for o in view.source.options]
+        response = SimpleNamespace(send_modal=AsyncMock())
+        await FromPriorityView.source(view, SimpleNamespace(values=["medium"]), SimpleNamespace(response=response))
+        form = response.send_modal.await_args.args[0]
+        counts = [o.value for o in form.count_input.options]
+        targets = [o.value for o in form.target_input.options]
+        picked(form.count_input, "3")
+        three = form.picked_count()
+
+        move.source = "high"
+        single = MoveModal(move)
+        move.source = "very_high"
+        typed = MoveModal(move)
+        checks = []
+        for raw in ("12", "31", "0", "x"):
+            picked(typed.count_input, raw)
+            checks.append(typed.picked_count())
+        return (labels, isinstance(form, MoveModal), counts, targets, three,
+                single.count_input, single.picked_count(), isinstance(typed.count_input, discord.ui.InputText), checks)
+
+    assert asyncio.run(walk()) == (
+        ["Very High: 30 tomes", "High: 1 tome", "Medium: 4 tomes"], True,
+        ["1", "2", "3", "4"], ["very_low", "low", "high", "very_high"], 3,
+        None, 1, True, [12, None, None, None],
+    )
+
+
+def test_a_move_is_posted_once_however_many_requests_it_touches(temp_db):
+    _shells(temp_db, 100)
+    _ask(temp_db, "raid", 3, priority="medium")
+    _ask(temp_db, "raid", 2, priority="medium")
+    _move(temp_db, "medium", 3, "high")  # all of one request, part of the other: three events
+    c = temp_db.cursor
+    c.execute("SELECT count, announced_at FROM tome_events WHERE action = 'moved' ORDER BY id")
+    events = c.fetchall()
+    assert len(events) == 3 and sorted(n for n, _ in events) == [0, 0, 3]
+    assert all(at is None for _, at in events)
+
+
+def test_the_tome_log_reads_a_move_well():
+    from Commands.tomes import log_line, move_line
+    assert move_line(3, "Thundderr", 170719819715313665, "Medium to High priority") == \
+        "↕️ <@170719819715313665> (Thundderr) moved **3 tomes** from Medium to High priority."
+    assert move_line(1, "Old_Member", None, "1 of 3 tomes split off to request #9, Low to Very Low priority") == \
+        "↕️ Old\_Member moved **1 tome** from Low to Very Low priority."
+    row = (1, "moved", 2, None, "Thundderr", "Thundderr", 170719819715313665, [], None, "High to Low priority", 0)
+    assert log_line(row).endswith("moved **2 tomes** from High to Low priority.")
+
+
+def test_an_action_and_the_loop_posting_together_post_each_event_once(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import Commands.tomes as cmd
+
+    stamped, sent = set(), []
+    row = (1, "moved", 2, None, "x", "x", None, [], None, "High to Low priority", 0)
+
+    def unannounced():
+        return 5, [] if 1 in stamped else [row]
+
+    async def send(text, **_):
+        await asyncio.sleep(0.01)  # the other poster runs meanwhile
+        sent.append(text)
+
+    monkeypatch.setattr(cmd, "_unannounced", unannounced)
+    monkeypatch.setattr(cmd, "_stamp", lambda ids: stamped.update(ids))
+    monkeypatch.setattr(cmd, "_screenshot_files", lambda keys: [])
+    channel = SimpleNamespace(send=send)
+
+    async def both():
+        cog = cmd.Tomes(SimpleNamespace(get_channel=lambda _: channel))
+        panels = SimpleNamespace(refresh_live_now=AsyncMock())
+        client = SimpleNamespace(get_cog=lambda name: {"Tomes": cog, "PublishBotPanels": panels}.get(name))
+        await asyncio.gather(cog.post_log(), cmd.post_log_now(client))
+        return panels.refresh_live_now.await_count
+
+    assert asyncio.run(both()) == 1  # the member's action redraws the queue panel too
+    assert sent == ["↕️ x moved **2 tomes** from High to Low priority."]
