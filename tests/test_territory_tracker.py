@@ -5,6 +5,7 @@ only the territories that differ from what the DB already holds — while still
 rewriting when the row is missing (self-heal after external deletion).
 """
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -49,8 +50,10 @@ async def _run_tick(monkeypatch, old_data, new_data):
     monkeypatch.setattr(tt, "saveTerritoryData", lambda data: saves.append(data))
     monkeypatch.setattr(tt, "patchTerritoryData", lambda old, new: patches.append((old, new)))
     monkeypatch.setattr(
-        tt, "save_territory_exchanges", lambda changes: exchanges.append(changes)
+        tt, "save_territory_exchanges", lambda changes, snipes: exchanges.append((changes, snipes))
     )
+    monkeypatch.setattr(tt, "confirm_captures", lambda *_: {})
+    monkeypatch.setattr(tt, "sweep_pending", lambda *_: None)
 
     async def fake_fetch():
         return new_data
@@ -58,6 +61,7 @@ async def _run_tick(monkeypatch, old_data, new_data):
     monkeypatch.setattr(tt, "getTerritoryData", fake_fetch)
 
     cog = _make_cog()
+    cog.last_war_sweep = 0
     await TerritoryTracker.territory_tracker.coro(cog)
     return saves, patches, exchanges
 
@@ -81,7 +85,35 @@ async def test_ownership_change_patches_and_records_exchange(monkeypatch):
     assert saves == []
     assert patches == [(old, new)]
     assert len(exchanges) == 1
-    assert exchanges[0]["Alpha Plains"]["new"]["owner"] == "Guild C"
+    assert exchanges[0][0]["Alpha Plains"]["new"]["owner"] == "Guild C"
+    assert exchanges[0][1] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link_offset, held", [(-1, 1), (0, 2), (1, 2)])
+async def test_global_snipe_counts_links_at_takeover(monkeypatch, link_offset, held):
+    capture = datetime.now(timezone.utc) - timedelta(minutes=1)
+    earlier = (capture - timedelta(days=1)).isoformat()
+    monkeypatch.setattr(tt, "claims", {"Example": {"hq": "Test HQ", "connections": ["Gate", "Farm"]}})
+    monkeypatch.setattr(tt, "get_connections", lambda name: ["Gate", "Farm"])
+    monkeypatch.setattr(tt, "_TERRITORY_EXTERNALS_CACHE", {"Test HQ": ["Gate", "Farm", "Hill", "Woods"]})
+    old = {name: _terr("Guild A", "AAA", earlier) for name in ("Test HQ", "Gate", "Farm", "Hill", "Woods")}
+    new = {
+        **old,
+        "Test HQ": _terr("Guild B", "BBB", capture.isoformat()),
+        "Gate": _terr("Guild B", "BBB", (capture + timedelta(seconds=link_offset)).isoformat()),
+    }
+
+    _, _, exchanges = await _run_tick(monkeypatch, old, new)
+
+    assert exchanges[0][1] == [{
+        "territory": "Test HQ",
+        "attacker": "Guild B",
+        "defender": "Guild A",
+        "capturedAt": capture.isoformat(),
+        "connectionsHeld": held,
+        "connectionsTotal": 2,
+    }]
 
 
 @pytest.mark.asyncio
