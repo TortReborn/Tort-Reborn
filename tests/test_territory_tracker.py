@@ -14,11 +14,12 @@ from Tasks import territory_tracker as tt
 from Tasks.territory_tracker import TerritoryTracker
 
 
-def _terr(guild_name, prefix, acquired="2026-01-01T00:00:00Z"):
+def _terr(guild_name, prefix, acquired="2026-01-01T00:00:00Z", hq=False):
     return {
         "guild": {"uuid": "u", "name": guild_name, "prefix": prefix},
         "acquired": acquired,
         "location": {"start": [0, 0], "end": [1, 1]},
+        "hq": hq,
     }
 
 
@@ -98,6 +99,7 @@ async def test_global_snipe_counts_links_at_takeover(monkeypatch, link_offset, h
     monkeypatch.setattr(tt, "get_connections", lambda name: ["Gate", "Farm"])
     monkeypatch.setattr(tt, "_TERRITORY_EXTERNALS_CACHE", {"Test HQ": ["Gate", "Farm", "Hill", "Woods"]})
     old = {name: _terr("Guild A", "AAA", earlier) for name in ("Test HQ", "Gate", "Farm", "Hill", "Woods")}
+    old["Test HQ"] = _terr("Guild A", "AAA", earlier, hq=True)
     new = {
         **old,
         "Test HQ": _terr("Guild B", "BBB", capture.isoformat()),
@@ -231,3 +233,19 @@ def test_a_fruma_snipe_counts_when_the_defender_held_its_surroundings():
     data = {t: {"guild": {"name": "Defender"}} for t in externals["Fort Tericen"]}
     assert tt._evaluate_hq_difficulty("Fort Tericen", "Defender", data)[0]
     assert not tt._evaluate_hq_difficulty("Fort Tericen", "Someone Else", data)[0]
+
+
+@pytest.mark.parametrize("hq_at, sniped", [("Fort Tericen", True), ("Forts in Fall", False)])
+def test_taking_a_fruma_spot_is_a_snipe_only_where_the_hq_stood(hq_at, sniped):
+    import json
+    routes = json.load(open("data/territories_verbose.json", encoding="utf-8"))
+    capture = datetime.now(timezone.utc) - timedelta(minutes=1)
+    earlier = (capture - timedelta(days=1)).isoformat()
+    old = {name: _terr("Defender", "DEF", earlier, hq=name == hq_at) for name in routes}
+    new = {**old, "Fort Tericen": _terr("Attacker", "ATK", capture.isoformat())}
+    change = {"old": {"owner": "Defender", "acquired": earlier},
+              "new": {"owner": "Attacker", "acquired": capture.isoformat()}}
+
+    snipes = tt.find_recent_snipes({"Fort Tericen": change}, old, new)
+
+    assert [s["territory"] for s in snipes] == (["Fort Tericen"] if sniped else [])

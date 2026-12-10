@@ -296,6 +296,15 @@ def _get_claim_by_hq(hq_name: str):
     return None, None
 
 
+def _was_defenders_hq(territory: str, previous: Dict) -> bool:
+    """Whether the defender's HQ stood on this territory before it was taken.
+
+    A claim can list several HQ spots (Fruma has two), and a guild holding one
+    of them may keep its HQ in the other; taking that one is not a snipe.
+    """
+    return bool((previous.get(territory) or {}).get("hq"))
+
+
 def _hq_connections_by_hq():
     return {
         cfg.get("hq"): cfg.get("connections", [])
@@ -361,6 +370,8 @@ def find_recent_snipes(owner_changes: dict, previous: dict, current: dict) -> li
         attacker = change['new']['owner']
         defender = change['old']['owner']
         if territory not in hqs or attacker in (None, '', 'None', 'Unclaimed'):
+            continue
+        if not _was_defenders_hq(territory, previous):
             continue
         if defender in (None, '', 'None', 'Unclaimed'):
             continue
@@ -597,7 +608,8 @@ class TerritoryTracker(commands.Cog):
                 # Check if this is an HQ capture by The Aquarium
                 if (terr in hq_territories and
                     old['owner'] != 'The Aquarium' and
-                    new['owner'] == 'The Aquarium'):
+                    new['owner'] == 'The Aquarium' and
+                    _was_defenders_hq(terr, old_data)):
 
                     # Find which claim this HQ belongs to
                     claim_name, _ = _get_claim_by_hq(terr)
