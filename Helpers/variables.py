@@ -646,7 +646,7 @@ claims = {
         "connections": [
             "Illuminant Path",
             "Canyon Walkway",
-            "Wizard tower",
+            "Wizard Tower",
             "Workshop Glade"
         ],
     },
@@ -676,7 +676,7 @@ claims = {
         "connections": [
             "Paths of Sludge",
             "Toxic Caves",
-            "Gateway  to Nothing"
+            "Gateway to Nothing"
         ],
     },
     "Swamp": {
@@ -695,7 +695,7 @@ claims = {
         "connections": [
             "Cinfras",
             "Dark Forest Village",
-            "Taylor Cemetery",
+            "Talor Cemetery",
             "Fungal Grove",
             "Fallen Village"
         ],
