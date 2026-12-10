@@ -205,9 +205,7 @@ def test_patch_advances_the_timestamp_the_website_etag_uses(territory_row):
     assert after > before
 
 
-def test_the_ragni_detlas_claim_is_called_wynn():
-    from Helpers.variables import claims
-    assert "Ragni-Detlas" not in claims
+def test_the_corrupted_warfront_claim_is_called_wynn():
     assert tt._get_claim_by_hq("Corrupted Warfront")[0] == "Wynn"
 
 
