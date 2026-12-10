@@ -284,10 +284,15 @@ def _load_territory_externals():
     return _TERRITORY_EXTERNALS_CACHE
 
 
+def claim_label(claim_name: str, cfg: Dict) -> str:
+    """The name members see: Fruma's two HQ entries both read "Fruma"."""
+    return cfg.get("label", claim_name)
+
+
 def _get_claim_by_hq(hq_name: str):
     for claim_name, cfg in claims.items():
         if cfg.get("hq") == hq_name:
-            return claim_name, cfg
+            return claim_label(claim_name, cfg), cfg
     return None, None
 
 
@@ -531,15 +536,15 @@ class TerritoryTracker(commands.Cog):
                             attacker_prefix = discord.utils.escape_markdown(new_data.get(lost_terr, {}).get("guild", {}).get("prefix", "???"))
                             if should_ping_spearhead:
                                 mention = f"<@&{SPEARHEAD_ROLE_ID}>"
-                                msg = f"{mention} **Attack on {claim_name}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
+                                msg = f"{mention} **Attack on {claim_label(claim_name, cfg)}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
                             else:
-                                msg = f"**Attack on {claim_name}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
+                                msg = f"**Attack on {claim_label(claim_name, cfg)}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
                         else:
                             if should_ping_spearhead:
                                 mention = f"<@&{SPEARHEAD_ROLE_ID}>"
-                                msg = f"{mention} **Attack on {claim_name}!** A {terr_type} was taken."
+                                msg = f"{mention} **Attack on {claim_label(claim_name, cfg)}!** A {terr_type} was taken."
                             else:
-                                msg = f"**Attack on {claim_name}!** A {terr_type} was taken."
+                                msg = f"**Attack on {claim_label(claim_name, cfg)}!** A {terr_type} was taken."
 
                         if alert_chan:
                             await alert_chan.send(msg, allowed_mentions=role_ping(SPEARHEAD_ROLE_ID))

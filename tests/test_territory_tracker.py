@@ -203,3 +203,33 @@ def test_patch_advances_the_timestamp_the_website_etag_uses(territory_row):
 
     _, after, _ = _row(territory_row)
     assert after > before
+
+
+def test_the_ragni_detlas_claim_is_called_wynn():
+    from Helpers.variables import claims
+    assert "Ragni-Detlas" not in claims
+    assert tt._get_claim_by_hq("Corrupted Warfront")[0] == "Wynn"
+
+
+def test_either_fruma_hq_is_the_fruma_claim_and_can_be_sniped():
+    import json
+    from Helpers.variables import claims
+    routes = json.load(open("data/territories_verbose.json", encoding="utf-8"))
+    externals = json.load(open("data/territory_externals.json", encoding="utf-8"))
+    for hq in ("Fort Tericen", "Forts in Fall"):
+        assert hq in tt.get_all_hq_territories()
+        label, cfg = tt._get_claim_by_hq(hq)
+        assert label == "Fruma"
+        assert sorted(cfg["connections"]) == sorted(routes[hq]["Trading Routes"])
+        # more than one external, or the snipe difficulty check can never pass
+        assert len(externals[hq]) > 1
+        assert not set(externals[hq]) & set(cfg["connections"])
+    assert tt.claim_label("Wynn", claims["Wynn"]) == "Wynn"
+
+
+def test_a_fruma_snipe_counts_when_the_defender_held_its_surroundings():
+    import json
+    externals = json.load(open("data/territory_externals.json", encoding="utf-8"))
+    data = {t: {"guild": {"name": "Defender"}} for t in externals["Fort Tericen"]}
+    assert tt._evaluate_hq_difficulty("Fort Tericen", "Defender", data)[0]
+    assert not tt._evaluate_hq_difficulty("Fort Tericen", "Someone Else", data)[0]
