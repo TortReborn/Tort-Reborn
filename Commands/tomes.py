@@ -4,6 +4,8 @@ Tome requests (TAQ-116): the "Request tomes" panel button and the tome log.
 The button starts a private exchange: war tomes or shell tomes, how many,
 which priority, then a confirmation showing the cost. Confirming queues the
 request (Helpers/tomes.request_tomes), taking the shells for shell tomes.
+"Change priority" lets a member lower one of their open requests (TAQ-224);
+raising one stays with exec on the website.
 
 Exec gives tomes out on the website's Distribution page, which writes a
 'given' event per request, with any screenshots of the in-game grant. The
@@ -28,8 +30,10 @@ from Helpers.logger import log, ERROR
 from Helpers.storage import storage
 
 TOME_REQUEST_BUTTON_ID = "tome_request"
+TOME_PRIORITY_BUTTON_ID = "tome_priority"
 TOME_PANEL_ACTIONS = {
     TOME_REQUEST_BUTTON_ID: PanelAction(TOME_REQUEST_BUTTON_ID, "Request tomes", "Tomes", "\U0001F4D8", "primary"),
+    TOME_PRIORITY_BUTTON_ID: PanelAction(TOME_PRIORITY_BUTTON_ID, "Change priority", "Tomes", "\U0001F53D", "secondary"),
 }
 CHANNEL_SETTING = "tome_logs_channel_id"
 ANNOUNCE_SECONDS = 30
@@ -87,6 +91,40 @@ def _request(uuid, discord_id, ign, kind, count, priority, wars) -> dict:
         raise
     finally:
         db.close()
+
+
+def _open_requests(uuid: str) -> list[tuple]:
+    db = DB(); db.connect()
+    try:
+        return tomes.member_open_requests(db.cursor, uuid)
+    finally:
+        db.close()
+
+
+def _lower(request_id, uuid, discord_id, ign, priority) -> str:
+    db = DB(); db.connect()
+    try:
+        old = tomes.lower_priority(db, request_id=request_id, uuid=uuid, discord_id=discord_id, ign=ign, priority=priority)
+        db.connection.commit()
+        return old
+    except Exception:
+        db.connection.rollback()
+        raise
+    finally:
+        db.close()
+
+
+async def _linked_member(interaction: discord.Interaction):
+    """(uuid, ign) of a linked guild member, or None after telling them why not."""
+    row = await asyncio.to_thread(_member, interaction.user.id)
+    if not row:
+        await interaction.followup.send("❌ You don't have a linked game account. Please use `/link` first.", ephemeral=True)
+        return None
+    uuid, ign, in_guild = row
+    if not in_guild:
+        await interaction.followup.send("❌ You need to be in the guild to request tomes.", ephemeral=True)
+        return None
+    return uuid, ign
 
 
 # ---- the exchange ----
@@ -207,16 +245,99 @@ class TomeRequestView(discord.ui.View):
                        custom_id=TOME_REQUEST_BUTTON_ID)
     async def request(self, _, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
-        row = await asyncio.to_thread(_member, interaction.user.id)
-        if not row:
-            return await interaction.followup.send("❌ You don't have a linked game account. Please use `/link` first.", ephemeral=True)
-        uuid, ign, in_guild = row
-        if not in_guild:
-            return await interaction.followup.send("❌ You need to be in the guild to request tomes.", ephemeral=True)
+        member = await _linked_member(interaction)
+        if not member:
+            return
+        uuid, ign = member
         wars, from_snapshot = await asyncio.to_thread(_taq_wars, uuid)
         s = await asyncio.to_thread(_standing, uuid, interaction.user.id, wars)
         req = _Request(uuid, interaction.user.id, ign, wars, s)
         await interaction.followup.send(embed=_summary(ign, s, from_snapshot), view=KindView(req), ephemeral=True)
+
+
+# ---- changing a request's priority ----
+
+def request_label(request_id, kind, left, priority) -> str:
+    return f"#{request_id}: {_tomes(left, kind)}, {tomes.PRIORITIES[priority][0]} priority"
+
+
+class PriorityView(discord.ui.View):
+    """Pick one of your open requests, then a lower priority for it."""
+
+    def __init__(self, uuid, discord_id, ign, requests):
+        super().__init__(timeout=STEP_TIMEOUT)
+        self.uuid, self.discord_id, self.ign = uuid, discord_id, ign
+        self.requests = {str(r[0]): r for r in requests}
+        self.chosen = self.priority_pick = None
+        self.request.options = [
+            discord.SelectOption(label=request_label(*r), value=str(r[0]), emoji=tomes.PRIORITIES[r[3]][1])
+            for r in requests[:25]
+        ]
+
+    @discord.ui.select(placeholder="Request", min_values=1, max_values=1, options=[discord.SelectOption(label="-")])
+    async def request(self, select, interaction):
+        self.chosen, self.priority_pick = self.requests[select.values[0]], None
+        for option in select.options:
+            option.default = option.value == select.values[0]
+        self.new_priority.options = [
+            discord.SelectOption(label=label, value=key, emoji=emoji, description=desc)
+            for key in tomes.lower_priorities(self.chosen[3])
+            for label, emoji, desc in [tomes.PRIORITIES[key]]
+        ]
+        self.new_priority.disabled = False
+        self.confirm.disabled = True
+        await interaction.response.edit_message(content="Pick the new priority, then confirm.", view=self)
+
+    @discord.ui.select(placeholder="New priority", min_values=1, max_values=1, disabled=True,
+                       options=[discord.SelectOption(label="-")])
+    async def new_priority(self, select, interaction):
+        self.priority_pick = select.values[0]
+        for option in select.options:
+            option.default = option.value == self.priority_pick
+        self.confirm.disabled = False
+        rid, kind, left, old = self.chosen
+        await interaction.response.edit_message(
+            content=f"Move request #{rid} ({_tomes(left, kind)}) from **{tomes.PRIORITIES[old][0]}** "
+                    f"to **{tomes.PRIORITIES[self.priority_pick][0]}** priority?", view=self)
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.success, disabled=True)
+    async def confirm(self, _, interaction):
+        await interaction.response.edit_message(content="Changing the priority…", view=None)
+        rid = self.chosen[0]
+        try:
+            old = await asyncio.to_thread(_lower, rid, self.uuid, self.discord_id, self.ign, self.priority_pick)
+        except tomes.TomeError as e:
+            return await interaction.edit_original_response(content=f"❌ {e}")
+        except Exception as e:
+            log(ERROR, f"Tome priority change for {self.ign} failed: {e}", context="tomes")
+            return await interaction.edit_original_response(content="❌ Something went wrong; nothing changed. Try again later.")
+        await interaction.edit_original_response(
+            content=f"✅ Request #{rid} moved from {tomes.PRIORITIES[old][0]} to "
+                    f"{tomes.PRIORITIES[self.priority_pick][0]} priority.")
+
+
+class TomePriorityView(discord.ui.View):
+    """The persistent panel button."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Change priority", style=discord.ButtonStyle.secondary, emoji="\U0001F53D",
+                       custom_id=TOME_PRIORITY_BUTTON_ID)
+    async def change(self, _, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        member = await _linked_member(interaction)
+        if not member:
+            return
+        uuid, ign = member
+        requests = await asyncio.to_thread(_open_requests, uuid)
+        if not requests:
+            return await interaction.followup.send("You have no open tome requests.", ephemeral=True)
+        lowerable = [r for r in requests if tomes.lower_priorities(r[3])]
+        if not lowerable:
+            return await interaction.followup.send("Your open requests are already at Very Low priority.", ephemeral=True)
+        await interaction.followup.send("Pick the request to lower. You can only lower a request's priority.",
+                                        view=PriorityView(uuid, interaction.user.id, ign, lowerable), ephemeral=True)
 
 
 # ---- tome log ----
@@ -354,6 +475,7 @@ class Tomes(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self):
         self.client.add_view(TomeRequestView())
+        self.client.add_view(TomePriorityView())
         if not self.announce.is_running():
             self.announce.start()
 

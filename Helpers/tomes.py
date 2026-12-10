@@ -238,6 +238,58 @@ def request_tomes(db, *, uuid, discord_id: int, ign: str, kind: str, count: int,
     return {"id": rid, "count": count, "shells": shells}
 
 
+PRIORITY_ORDER = ("very_high", "high", "medium", "low", "very_low")  # serving order within a bucket
+
+
+def lower_priorities(priority: str) -> list[str]:
+    """The priorities below ``priority``, which is all a member may move a request to."""
+    return list(PRIORITY_ORDER[PRIORITY_ORDER.index(priority) + 1:]) if priority in PRIORITY_ORDER else []
+
+
+def member_open_requests(cursor, uuid) -> list[tuple]:
+    """(id, kind, tomes left, priority) for a member's open requests, oldest first."""
+    cursor.execute(
+        """
+        SELECT id, kind, count - given, priority FROM tome_requests
+        WHERE uuid = %s AND status = 'open' AND count > given
+        ORDER BY created_at, id
+        """,
+        (str(uuid),),
+    )
+    return cursor.fetchall()
+
+
+def lower_priority(db, *, request_id: int, uuid, discord_id: int, ign: str, priority: str) -> str:
+    """Move a member's own open request down to ``priority``. Returns the
+    priority it had. Members may only lower one: raising it would jump the
+    queue, which is exec's call on the website. Recorded the way the website's
+    priority change is. Raises TomeError with a message for the member."""
+    c = db.cursor
+    c.execute("SELECT uuid::text, priority, status FROM tome_requests WHERE id = %s FOR UPDATE", (request_id,))
+    row = c.fetchone()
+    if row is None or row[0] != str(uuid):
+        raise TomeError("That isn't one of your requests.")
+    owner, old, status = row
+    if status != "open":
+        raise TomeError("That request is no longer open.")
+    if priority not in lower_priorities(old):
+        raise TomeError("You can only lower a request's priority.")
+    old_label, new_label = PRIORITIES[old][0], PRIORITIES[priority][0]
+    c.execute("UPDATE tome_requests SET priority = %s, updated_at = NOW() WHERE id = %s", (priority, request_id))
+    c.execute(
+        """
+        INSERT INTO tome_events (uuid, request_id, action, actor_id, actor_name, note)
+        VALUES (%s, %s, 'moved', %s, %s, %s)
+        """,
+        (owner, request_id, discord_id, ign, f"{old_label} to {new_label} priority"),
+    )
+    c.execute(
+        "INSERT INTO audit_log (log_type, actor_name, actor_id, action) VALUES ('tome', %s, %s, %s)",
+        (ign, discord_id, f"Changed {ign}'s request #{request_id} from {old_label} to {new_label} priority"),
+    )
+    return old
+
+
 def open_queue(cursor) -> list[tuple]:
     """(ign, tomes left, priority, bucket, discord id) in the order tomes are given
     out. Those a give would skip, dormant requests and members not in the

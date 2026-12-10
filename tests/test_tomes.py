@@ -354,3 +354,65 @@ def test_very_low_is_served_and_listed_after_low(temp_db):
     made = _ask(temp_db, 'war', 1, wars=tomes.wars_needed(10), priority='very_low')
     c.execute('SELECT priority FROM tome_requests WHERE id = %s', (made['id'],))
     assert c.fetchone()[0] == 'very_low'
+
+
+def test_only_lower_priorities_are_offered():
+    assert tomes.lower_priorities("high") == ["medium", "low", "very_low"]
+    assert tomes.lower_priorities("very_low") == []
+    assert tomes.lower_priorities("nonsense") == []
+    assert list(tomes.PRIORITY_ORDER) == list(tomes.PRIORITIES)[::-1]
+
+
+def test_a_member_can_lower_their_own_request_and_it_is_recorded(temp_db):
+    made = _ask(temp_db, "war", 1, wars=100, priority="high")
+    assert tomes.member_open_requests(temp_db.cursor, UUID) == [(made["id"], "war", 1, "high")]
+    old = tomes.lower_priority(temp_db, request_id=made["id"], uuid=UUID, discord_id=DISCORD, ign="Thundderr", priority="low")
+    assert old == "high"
+    c = temp_db.cursor
+    c.execute("SELECT priority FROM tome_requests WHERE id = %s", (made["id"],))
+    assert c.fetchone()[0] == "low"
+    c.execute("SELECT action, actor_id, note FROM tome_events WHERE action = 'moved'")
+    assert c.fetchall() == [("moved", DISCORD, "High to Low priority")]
+    c.execute("SELECT action FROM audit_log ORDER BY id DESC LIMIT 1")
+    assert c.fetchone()[0] == f"Changed Thundderr's request #{made['id']} from High to Low priority"
+
+
+def test_a_member_cant_raise_or_touch_someone_elses_or_a_closed_request(temp_db):
+    made = _ask(temp_db, "war", 1, wars=100, priority="low")
+    lower = lambda **kw: tomes.lower_priority(temp_db, **{"request_id": made["id"], "uuid": UUID, "discord_id": DISCORD,
+                                                          "ign": "Thundderr", "priority": "very_low", **kw})
+    with pytest.raises(tomes.TomeError, match="only lower"):
+        lower(priority="high")
+    with pytest.raises(tomes.TomeError, match="only lower"):
+        lower(priority="low")
+    with pytest.raises(tomes.TomeError, match="isn't one of your requests"):
+        lower(uuid="99999999-2222-3333-4444-555555555555")
+    with pytest.raises(tomes.TomeError, match="isn't one of your requests"):
+        lower(request_id=made["id"] + 1000)
+    temp_db.cursor.execute("UPDATE tome_requests SET status = 'done', given = count WHERE id = %s", (made["id"],))
+    with pytest.raises(tomes.TomeError, match="no longer open"):
+        lower()
+    assert tomes.member_open_requests(temp_db.cursor, UUID) == []
+
+
+def test_priority_button_is_a_panel_action_and_offers_only_lower_priorities():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from Commands.generate import PANEL_ACTIONS
+    from Commands.tomes import TOME_PRIORITY_BUTTON_ID, PriorityView, TomePriorityView, request_label
+
+    assert PANEL_ACTIONS[TOME_PRIORITY_BUTTON_ID].label == "Change priority"
+    assert TomePriorityView.__view_children_items__
+    assert request_label(7, "raid", 2, "high") == "#7: 2 shell tomes, High priority"
+
+    async def pick():
+        view = PriorityView(UUID, DISCORD, "x", [(7, "raid", 2, "medium")])
+        interaction = SimpleNamespace(response=SimpleNamespace(edit_message=AsyncMock()))
+        await PriorityView.request(view, SimpleNamespace(values=["7"], options=view.request.options), interaction)
+        offered = [o.value for o in view.new_priority.options]
+        disabled_before = view.confirm.disabled
+        await PriorityView.new_priority(view, SimpleNamespace(values=["low"], options=view.new_priority.options), interaction)
+        return offered, disabled_before, view.confirm.disabled
+
+    assert asyncio.run(pick()) == (["low", "very_low"], True, False)
