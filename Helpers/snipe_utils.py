@@ -32,6 +32,11 @@ def get_max_conns(hq_value: str) -> int | None:
     return _ROUTE_COUNTS_BY_TERRITORY.get(canonical)
 
 
+def get_connections(hq_value: str) -> list[str]:
+    canonical = normalize_hq_for_storage(hq_value)
+    return _TERRITORIES.get(canonical, {}).get("Trading Routes", [])
+
+
 def is_dry(hq_value: str, conns: int) -> bool:
     max_conns = get_max_conns(hq_value)
     return max_conns is not None and conns == max_conns

@@ -691,7 +691,7 @@ claims = {
         ],
     },
     "Kander": {
-        "hq": " Cinfras Outskirts",
+        "hq": "Cinfras Outskirts",
         "connections": [
             "Cinfras",
             "Dark Forest Village",

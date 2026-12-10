@@ -14,7 +14,8 @@ from discord.ext import tasks, commands
 from Helpers.mentions import role_ping
 from Helpers.logger import log, INFO, ERROR
 from Helpers.database import DB
-from Helpers.war_log import confirm_captures, sweep_pending, war_footer
+from Helpers.snipe_utils import get_connections
+from Helpers.war_log import acquired_time, confirm_captures, sweep_pending, war_footer
 from Helpers.variables import (
     SPEARHEAD_ROLE_ID,
     TERRITORY_TRACKER_CHANNEL_ID,
@@ -26,6 +27,7 @@ from Helpers.variables import (
 _TERRITORY_EXTERNALS_CACHE = None
 DEBUG_HQ_CONGRATS = False
 WAR_SWEEP_SECONDS = 60
+MEGA_CLAIM_HQS = {"Nomads' Refuge", "Mine Base Plains"}
 
 # ---------- HTTP (aiohttp single session + retries) ----------
 
@@ -141,15 +143,7 @@ def patchTerritoryData(old_data, new_data):
             except:
                 pass
 
-def save_territory_exchanges(owner_changes: dict):
-    """
-    Persist individual territory ownership changes to territory_exchanges table.
-
-    owner_changes: dict mapping territory_name -> {
-        'old': {'owner': str, 'prefix': str, 'acquired': str},
-        'new': {'owner': str, 'prefix': str, 'acquired': str},
-    }
-    """
+def save_territory_exchanges(owner_changes: dict, recent_snipes: list[dict] | None = None):
     if not owner_changes:
         return
 
@@ -216,6 +210,31 @@ def save_territory_exchanges(owner_changes: dict):
                 ON CONFLICT (guild_name) DO UPDATE
                 SET guild_prefix = EXCLUDED.guild_prefix
             """, (guild_name, guild_prefix))
+
+        if recent_snipes:
+            db.cursor.execute("""
+                INSERT INTO cache_entries AS feed (cache_key, data, expires_at)
+                VALUES ('map-recent-snipes-v1', %s::jsonb, now() + interval '7 days')
+                ON CONFLICT (cache_key) DO UPDATE SET
+                    data = (
+                        SELECT COALESCE(jsonb_agg(value ORDER BY captured_at DESC, value->>'territory'), '[]'::jsonb)
+                        FROM (
+                            SELECT value, captured_at
+                            FROM (
+                                SELECT DISTINCT ON (value->>'territory', captured_at, value->>'attacker')
+                                    value, captured_at
+                                FROM jsonb_array_elements(EXCLUDED.data || feed.data) WITH ORDINALITY AS snipes(value, position)
+                                CROSS JOIN LATERAL (SELECT (value->>'capturedAt')::timestamptz AS captured_at) times
+                                WHERE captured_at >= now() - interval '7 days'
+                                ORDER BY value->>'territory', captured_at, value->>'attacker', position
+                            ) unique_snipes
+                            ORDER BY captured_at DESC, value->>'territory', value->>'attacker'
+                            LIMIT 100
+                        ) recent
+                    ),
+                    created_at = now(),
+                    expires_at = EXCLUDED.expires_at
+            """, (json.dumps(recent_snipes),))
 
         db.connection.commit()
         db.close()
@@ -327,6 +346,47 @@ def _mega_claim_suppressed(data: Dict):
         ):
             return True
     return False
+
+
+def find_recent_snipes(owner_changes: dict, previous: dict, current: dict) -> list[dict]:
+    hqs = get_all_hq_territories()
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)
+    snipes = []
+    for territory, change in owner_changes.items():
+        attacker = change['new']['owner']
+        defender = change['old']['owner']
+        if territory not in hqs or attacker in (None, '', 'None', 'Unclaimed'):
+            continue
+        if defender in (None, '', 'None', 'Unclaimed'):
+            continue
+        captured_at = acquired_time(change['new']['acquired'])
+        if captured_at is None or captured_at < cutoff:
+            continue
+        if territory in MEGA_CLAIM_HQS and _mega_claim_suppressed(current):
+            continue
+        if not _evaluate_hq_difficulty(territory, defender, current)[0]:
+            continue
+
+        connections = get_connections(territory)
+        if not connections or any(name not in previous or name not in current for name in connections):
+            continue
+
+        held = 0
+        for name in connections:
+            acquired = acquired_time(current[name].get('acquired'))
+            # Use the earlier owner if this link flipped at or after the HQ capture in the same poll.
+            info = current[name] if acquired and acquired < captured_at else previous[name]
+            held += (info.get('guild') or {}).get('name') == defender
+
+        snipes.append({
+            'territory': territory,
+            'attacker': attacker,
+            'defender': defender,
+            'capturedAt': captured_at.isoformat(),
+            'connectionsHeld': held,
+            'connectionsTotal': len(connections),
+        })
+    return snipes
 
 
 class TerritoryTracker(commands.Cog):
@@ -515,7 +575,8 @@ class TerritoryTracker(commands.Cog):
             # Persist exchanges to territory_exchanges table
             wars_won = {}
             if all_owner_changes:
-                await asyncio.to_thread(save_territory_exchanges, all_owner_changes)
+                recent_snipes = find_recent_snipes(all_owner_changes, old_data, new_data)
+                await asyncio.to_thread(save_territory_exchanges, all_owner_changes, recent_snipes)
                 wars_won = await asyncio.to_thread(confirm_captures, all_owner_changes, old_data)
 
             if time.monotonic() - self.last_war_sweep >= WAR_SWEEP_SECONDS:
@@ -539,7 +600,7 @@ class TerritoryTracker(commands.Cog):
                     if claim_name:
                         claim_holder_guild = old['owner']
                         mega_suppressed = False
-                        if terr in ("Nomads' Refuge", "Mine Base Plains"):
+                        if terr in MEGA_CLAIM_HQS:
                             mega_suppressed = _mega_claim_suppressed(new_data)
 
                         difficulty_valid = False
