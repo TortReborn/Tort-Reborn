@@ -4,12 +4,12 @@ Tome requests (TAQ-116): the "Request tomes" panel button and the tome log.
 The button starts a private exchange: war tomes or shell tomes, how many,
 which priority, then a confirmation showing the cost. Confirming queues the
 request (Helpers/tomes.request_tomes), taking the shells for shell tomes.
-"Change priority" lets a member lower one of their open requests (TAQ-224);
-raising one stays with exec on the website.
+"Change priority" lets a member move some or all of their tomes at one
+priority to another, up or down (TAQ-224).
 
 Exec gives tomes out on the website's Distribution page, which writes a
 'given' event per request, with any screenshots of the in-game grant. The
-loop here posts requests, gives (with their screenshots) and cancellations to
+loop here posts requests, gives (with their screenshots), members' priority moves and cancellations to
 the tome log channel, pinging the member, and stamps them announced. The channel is the 'tome_logs_channel_id' bot setting; until it is
 set nothing is posted and the events wait. The list of what is waiting is the
 panels' {{tome_queue}} value, not this.
@@ -33,7 +33,7 @@ TOME_REQUEST_BUTTON_ID = "tome_request"
 TOME_PRIORITY_BUTTON_ID = "tome_priority"
 TOME_PANEL_ACTIONS = {
     TOME_REQUEST_BUTTON_ID: PanelAction(TOME_REQUEST_BUTTON_ID, "Request tomes", "Tomes", "\U0001F4D8", "primary"),
-    TOME_PRIORITY_BUTTON_ID: PanelAction(TOME_PRIORITY_BUTTON_ID, "Change priority", "Tomes", "\U0001F53D", "secondary"),
+    TOME_PRIORITY_BUTTON_ID: PanelAction(TOME_PRIORITY_BUTTON_ID, "Change priority", "Tomes", "↕️", "secondary"),
 }
 CHANNEL_SETTING = "tome_logs_channel_id"
 ANNOUNCE_SECONDS = 30
@@ -93,20 +93,21 @@ def _request(uuid, discord_id, ign, kind, count, priority, wars) -> dict:
         db.close()
 
 
-def _open_requests(uuid: str) -> list[tuple]:
+def _priority_totals(uuid: str) -> list[tuple[str, int]]:
     db = DB(); db.connect()
     try:
-        return tomes.member_open_requests(db.cursor, uuid)
+        return tomes.priority_totals(db.cursor, uuid)
     finally:
         db.close()
 
 
-def _lower(request_id, uuid, discord_id, ign, priority) -> str:
+def _move(uuid, discord_id, ign, from_priority, count, to_priority) -> int:
     db = DB(); db.connect()
     try:
-        old = tomes.lower_priority(db, request_id=request_id, uuid=uuid, discord_id=discord_id, ign=ign, priority=priority)
+        moved = tomes.move_tomes(db, uuid=uuid, discord_id=discord_id, ign=ign, from_priority=from_priority,
+                                 count=count, to_priority=to_priority)
         db.connection.commit()
-        return old
+        return moved
     except Exception:
         db.connection.rollback()
         raise
@@ -233,6 +234,7 @@ class ConfirmView(discord.ui.View):
             log(ERROR, f"Tome request for {r.ign} failed: {e}", context="tomes")
             return await interaction.edit_original_response(content="❌ Something went wrong; nothing was taken. Try again later.")
         await interaction.edit_original_response(content=r.queued_line())
+        await post_log_now(interaction.client)
 
 
 class TomeRequestView(discord.ui.View):
@@ -255,65 +257,96 @@ class TomeRequestView(discord.ui.View):
         await interaction.followup.send(embed=_summary(ign, s, from_snapshot), view=KindView(req), ephemeral=True)
 
 
-# ---- changing a request's priority ----
+# ---- changing priority ----
+# Members move tomes between priorities, not requests: pick the priority they
+# are at, then in one form how many and where they go (Helpers/tomes.move_tomes).
 
-def request_label(request_id, kind, left, priority) -> str:
-    return f"#{request_id}: {_tomes(left, kind)}, {tomes.PRIORITIES[priority][0]} priority"
+def _label(priority: str) -> str:
+    return tomes.PRIORITIES[priority][0]
 
 
-class PriorityView(discord.ui.View):
-    """Pick one of your open requests, then a lower priority for it."""
+class _Move:
+    """What the member has picked so far."""
 
-    def __init__(self, uuid, discord_id, ign, requests):
-        super().__init__(timeout=STEP_TIMEOUT)
+    def __init__(self, uuid, discord_id, ign, totals):
         self.uuid, self.discord_id, self.ign = uuid, discord_id, ign
-        self.requests = {str(r[0]): r for r in requests}
-        self.chosen = self.priority_pick = None
-        self.request.options = [
-            discord.SelectOption(label=request_label(*r), value=str(r[0]), emoji=tomes.PRIORITIES[r[3]][1])
-            for r in requests[:25]
+        self.totals = dict(totals)
+        self.source = self.count = self.target = None
+
+    def what(self) -> str:
+        return f"**{self.count} {_label(self.source)} tome{'s' if self.count != 1 else ''}**"
+
+
+class FromPriorityView(discord.ui.View):
+    """Step 1: which priority to move tomes from, with how many are there."""
+
+    def __init__(self, move: _Move):
+        super().__init__(timeout=STEP_TIMEOUT)
+        self.move = move
+        self.source.options = [
+            discord.SelectOption(label=f"{_label(key)}: {n} tome{'s' if n != 1 else ''}", value=key,
+                                 emoji=tomes.PRIORITIES[key][1])
+            for key, n in move.totals.items()
         ]
 
-    @discord.ui.select(placeholder="Request", min_values=1, max_values=1, options=[discord.SelectOption(label="-")])
-    async def request(self, select, interaction):
-        self.chosen, self.priority_pick = self.requests[select.values[0]], None
-        for option in select.options:
-            option.default = option.value == select.values[0]
-        self.new_priority.options = [
-            discord.SelectOption(label=label, value=key, emoji=emoji, description=desc)
-            for key in tomes.lower_priorities(self.chosen[3])
-            for label, emoji, desc in [tomes.PRIORITIES[key]]
-        ]
-        self.new_priority.disabled = False
-        self.confirm.disabled = True
-        await interaction.response.edit_message(content="Pick the new priority, then confirm.", view=self)
-
-    @discord.ui.select(placeholder="New priority", min_values=1, max_values=1, disabled=True,
+    @discord.ui.select(placeholder="Priority to move tomes from", min_values=1, max_values=1,
                        options=[discord.SelectOption(label="-")])
-    async def new_priority(self, select, interaction):
-        self.priority_pick = select.values[0]
-        for option in select.options:
-            option.default = option.value == self.priority_pick
-        self.confirm.disabled = False
-        rid, kind, left, old = self.chosen
-        await interaction.response.edit_message(
-            content=f"Move request #{rid} ({_tomes(left, kind)}) from **{tomes.PRIORITIES[old][0]}** "
-                    f"to **{tomes.PRIORITIES[self.priority_pick][0]}** priority?", view=self)
+    async def source(self, select, interaction):
+        self.move.source = select.values[0]
+        await interaction.response.send_modal(MoveModal(self.move))
 
-    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.success, disabled=True)
-    async def confirm(self, _, interaction):
-        await interaction.response.edit_message(content="Changing the priority…", view=None)
-        rid = self.chosen[0]
+
+SELECTABLE_COUNTS = 25  # Discord's most options in a dropdown; past it the count is typed
+
+
+class MoveModal(discord.ui.DesignerModal):
+    """Step 2, one form: how many, then the new priority. Both are dropdowns, so
+    nothing out of range can be picked; only a tier of more than 25 tomes needs
+    its count typed, and checked."""
+
+    def __init__(self, move: _Move):
+        super().__init__(title=f"Move {_label(move.source)} tomes")
+        self.move = move
+        self.most = move.totals[move.source]
+        self.count_input = None
+        if self.most > SELECTABLE_COUNTS:
+            self.count_input = discord.ui.InputText(placeholder=str(self.most), max_length=4)
+            self.add_item(discord.ui.Label(f"How many to move (1 to {self.most})", self.count_input))
+        elif self.most > 1:
+            self.count_input = discord.ui.Select(
+                placeholder="How many", min_values=1, max_values=1,
+                options=[discord.SelectOption(label=str(n), value=str(n)) for n in range(1, self.most + 1)])
+            self.add_item(discord.ui.Label(f"How many to move (you have {self.most})", self.count_input))
+        self.target_input = discord.ui.Select(
+            placeholder="New priority", min_values=1, max_values=1,
+            options=[discord.SelectOption(label=label, value=key, emoji=emoji, description=desc)
+                     for key in tomes.other_priorities(move.source)
+                     for label, emoji, desc in [tomes.PRIORITIES[key]]])
+        self.add_item(discord.ui.Label("New priority", self.target_input))
+
+    def picked_count(self) -> int | None:
+        if self.count_input is None:
+            return 1
+        raw = (self.count_input.values or [None])[0] if isinstance(self.count_input, discord.ui.Select)             else (self.count_input.value or "").strip()
+        return int(raw) if raw and raw.isdigit() and 1 <= int(raw) <= self.most else None
+
+    async def callback(self, interaction: discord.Interaction):
+        m = self.move
+        m.count, m.target = self.picked_count(), (self.target_input.values or [None])[0]
+        if m.count is None:
+            return await interaction.response.send_message(f"Enter a whole number from 1 to {self.most}.", ephemeral=True)
+        if m.target is None:
+            return await interaction.response.send_message("Pick the new priority.", ephemeral=True)
+        await interaction.response.edit_message(content="Moving your tomes…", view=None)
         try:
-            old = await asyncio.to_thread(_lower, rid, self.uuid, self.discord_id, self.ign, self.priority_pick)
+            await asyncio.to_thread(_move, m.uuid, m.discord_id, m.ign, m.source, m.count, m.target)
         except tomes.TomeError as e:
             return await interaction.edit_original_response(content=f"❌ {e}")
         except Exception as e:
-            log(ERROR, f"Tome priority change for {self.ign} failed: {e}", context="tomes")
+            log(ERROR, f"Tome priority change for {m.ign} failed: {e}", context="tomes")
             return await interaction.edit_original_response(content="❌ Something went wrong; nothing changed. Try again later.")
-        await interaction.edit_original_response(
-            content=f"✅ Request #{rid} moved from {tomes.PRIORITIES[old][0]} to "
-                    f"{tomes.PRIORITIES[self.priority_pick][0]} priority.")
+        await interaction.edit_original_response(content=f"✅ Moved {m.what()} to {_label(m.target)} priority.")
+        await post_log_now(interaction.client)
 
 
 class TomePriorityView(discord.ui.View):
@@ -322,7 +355,7 @@ class TomePriorityView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Change priority", style=discord.ButtonStyle.secondary, emoji="\U0001F53D",
+    @discord.ui.button(label="Change priority", style=discord.ButtonStyle.secondary, emoji="↕️",
                        custom_id=TOME_PRIORITY_BUTTON_ID)
     async def change(self, _, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -330,14 +363,11 @@ class TomePriorityView(discord.ui.View):
         if not member:
             return
         uuid, ign = member
-        requests = await asyncio.to_thread(_open_requests, uuid)
-        if not requests:
+        totals = await asyncio.to_thread(_priority_totals, uuid)
+        if not totals:
             return await interaction.followup.send("You have no open tome requests.", ephemeral=True)
-        lowerable = [r for r in requests if tomes.lower_priorities(r[3])]
-        if not lowerable:
-            return await interaction.followup.send("Your open requests are already at Very Low priority.", ephemeral=True)
-        await interaction.followup.send("Pick the request to lower. You can only lower a request's priority.",
-                                        view=PriorityView(uuid, interaction.user.id, ign, lowerable), ephemeral=True)
+        await interaction.followup.send("Pick the priority to move tomes from.",
+                                        view=FromPriorityView(_Move(uuid, interaction.user.id, ign, totals)), ephemeral=True)
 
 
 # ---- tome log ----
@@ -356,7 +386,8 @@ def _unannounced():
             FROM tome_events e
             LEFT JOIN tome_requests r ON r.id = e.request_id
             LEFT JOIN discord_links l ON l.uuid = e.uuid
-            WHERE e.action IN ('requested', 'given', 'cancelled') AND e.announced_at IS NULL
+            WHERE (e.action IN ('requested', 'given', 'cancelled') OR (e.action = 'moved' AND e.count > 0))
+              AND e.announced_at IS NULL
             ORDER BY e.created_at, e.id
             """
         )
@@ -405,8 +436,16 @@ def cancel_line(count, kind, ign, discord_id, actor, shells, reason) -> str:
             + (f", {shells} shells refunded" if shells else "") + "." + (f" Reason: {reason}" if reason else ""))
 
 
+def move_line(count, ign, discord_id, note) -> str:
+    who = f"<@{discord_id}> ({discord.utils.escape_markdown(str(ign))})" if discord_id else discord.utils.escape_markdown(str(ign))
+    moving = (note or "").rsplit(", ", 1)[-1]  # "Medium to High priority", after any split detail
+    return f"↕️ {who} moved **{_tomes(count, None)}** from {moving}."
+
+
 def log_line(row) -> str:
     _, action, n, kind, actor, ign, discord_id, _, priority, note, shells = row
+    if action == "moved":
+        return move_line(n, ign, discord_id, note)
     if action == "requested":
         return request_line(n, kind, ign, discord_id, priority, shells)
     if action == "cancelled":
@@ -438,9 +477,21 @@ def _screenshot_files(keys) -> list[discord.File]:
     return files
 
 
+async def post_log_now(client):
+    """Show what a member just did now, not on the next tick: post it to the
+    tome log and redraw the Tome Queue panel."""
+    cog = client.get_cog("Tomes")
+    if cog:
+        await cog.post_log()
+    panels = client.get_cog("PublishBotPanels")
+    if panels:
+        await panels.refresh_live_now()
+
+
 class Tomes(commands.Cog):
     def __init__(self, client):
         self.client = client
+        self._posting = asyncio.Lock()  # the loop and a member's action must not post the same event twice
 
     @tasks.loop(seconds=ANNOUNCE_SECONDS)
     async def announce(self):
@@ -448,6 +499,13 @@ class Tomes(commands.Cog):
             await asyncio.to_thread(_sync_membership)
         except Exception as e:
             log(ERROR, f"Tome membership sync failed: {e}", context="tomes")
+        await self.post_log()
+
+    async def post_log(self):
+        async with self._posting:
+            await self._post_log()
+
+    async def _post_log(self):
         try:
             channel_id, rows = await asyncio.to_thread(_unannounced)
             if not channel_id or not rows:

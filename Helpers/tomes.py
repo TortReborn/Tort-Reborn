@@ -238,56 +238,119 @@ def request_tomes(db, *, uuid, discord_id: int, ign: str, kind: str, count: int,
     return {"id": rid, "count": count, "shells": shells}
 
 
-PRIORITY_ORDER = ("very_high", "high", "medium", "low", "very_low")  # serving order within a bucket
+def other_priorities(priority: str) -> list[str]:
+    """The priorities a request at ``priority`` can move to, in the order members pick from."""
+    return [key for key in PRIORITIES if key != priority]
 
 
-def lower_priorities(priority: str) -> list[str]:
-    """The priorities below ``priority``, which is all a member may move a request to."""
-    return list(PRIORITY_ORDER[PRIORITY_ORDER.index(priority) + 1:]) if priority in PRIORITY_ORDER else []
-
-
-def member_open_requests(cursor, uuid) -> list[tuple]:
-    """(id, kind, tomes left, priority) for a member's open requests, oldest first."""
+def priority_totals(cursor, uuid) -> list[tuple[str, int]]:
+    """(priority, tomes left) for each priority a member has open requests at,
+    highest first. This is what they pick from to move tomes."""
     cursor.execute(
         """
-        SELECT id, kind, count - given, priority FROM tome_requests
+        SELECT priority, SUM(count - given)::int FROM tome_requests
         WHERE uuid = %s AND status = 'open' AND count > given
-        ORDER BY created_at, id
+        GROUP BY priority
         """,
         (str(uuid),),
     )
-    return cursor.fetchall()
+    totals = dict(cursor.fetchall())
+    return [(key, totals[key]) for key in reversed(PRIORITIES) if key in totals]
 
 
-def lower_priority(db, *, request_id: int, uuid, discord_id: int, ign: str, priority: str) -> str:
-    """Move a member's own open request down to ``priority``. Returns the
-    priority it had. Members may only lower one: raising it would jump the
-    queue, which is exec's call on the website. Recorded the way the website's
-    priority change is. Raises TomeError with a message for the member."""
+def raid_refund(count: int, given: int, shells_spent: int) -> int:
+    """Shells for a raid request's ungiven tomes: the price of the last
+    count - given of them. Keep in step with raidRefund in TAq-Website/lib/tomes.ts."""
+    remaining = count - given
+    if remaining <= 0 or shells_spent <= 0:
+        return 0
+    for start in range(10001):
+        if raid_tomes_cost(start, count) == shells_spent:
+            return raid_tomes_cost(start + given, remaining)
+    return round(shells_spent * remaining / count)  # a price change since: share it out evenly
+
+
+def move_tomes(db, *, uuid, discord_id: int, ign: str, from_priority: str, count: int, to_priority: str) -> int:
+    """Move ``count`` of a member's open tomes from one priority to another.
+    Tomes come off their newest requests first, so the oldest keep their place.
+    A request moved only in part is split: the moved tomes become a request of
+    their own with the same kind, section, note and age, carrying the shells
+    paid for exactly those tomes (the last of the request's), so a later
+    cancellation refunds both parts correctly. Each request touched gets a
+    'moved' event, like the website's priority change. Returns how many
+    moved. Raises TomeError with a message for the member."""
+    if from_priority not in PRIORITIES or to_priority not in PRIORITIES:
+        raise TomeError("Pick a priority.")
+    if to_priority == from_priority:
+        raise TomeError("Pick a different priority.")
+    if count < 1:
+        raise TomeError("Move at least one tome.")
     c = db.cursor
-    c.execute("SELECT uuid::text, priority, status FROM tome_requests WHERE id = %s FOR UPDATE", (request_id,))
-    row = c.fetchone()
-    if row is None or row[0] != str(uuid):
-        raise TomeError("That isn't one of your requests.")
-    owner, old, status = row
-    if status != "open":
-        raise TomeError("That request is no longer open.")
-    if priority not in lower_priorities(old):
-        raise TomeError("You can only lower a request's priority.")
-    old_label, new_label = PRIORITIES[old][0], PRIORITIES[priority][0]
-    c.execute("UPDATE tome_requests SET priority = %s, updated_at = NOW() WHERE id = %s", (priority, request_id))
     c.execute(
         """
-        INSERT INTO tome_events (uuid, request_id, action, actor_id, actor_name, note)
-        VALUES (%s, %s, 'moved', %s, %s, %s)
+        SELECT id, kind, count, given, shells_spent FROM tome_requests
+        WHERE uuid = %s AND status = 'open' AND count > given AND priority = %s
+        ORDER BY created_at DESC, id DESC
+        FOR UPDATE
         """,
-        (owner, request_id, discord_id, ign, f"{old_label} to {new_label} priority"),
+        (str(uuid), from_priority),
     )
+    rows = c.fetchall()
+    have = sum(n - g for _, _, n, g, _ in rows)
+    old_label, new_label = PRIORITIES[from_priority][0], PRIORITIES[to_priority][0]
+    if count > have:
+        raise TomeError(f"You have {have} tome{'s' if have != 1 else ''} at {old_label} priority.")
+
+    moving = f"{old_label} to {new_label} priority"
+    left = count
+    events: list[int] = []
+    for rid, kind, n, given, spent in rows:
+        if left == 0:
+            break
+        take = min(left, n - given)
+        left -= take
+        if take == n - given:  # all of it: the request just changes priority
+            c.execute("UPDATE tome_requests SET priority = %s, updated_at = NOW() WHERE id = %s", (to_priority, rid))
+            c.execute(
+                "INSERT INTO tome_events (uuid, request_id, action, actor_id, actor_name, note) "
+                "VALUES (%s, %s, 'moved', %s, %s, %s) RETURNING id",
+                (str(uuid), rid, discord_id, ign, moving),
+            )
+            events.append(c.fetchone()[0])
+            continue
+        moved_shells = raid_refund(n, n - take, spent) if kind == "raid" else 0
+        c.execute(
+            "UPDATE tome_requests SET count = %s, shells_spent = %s, updated_at = NOW() WHERE id = %s",
+            (n - take, spent - moved_shells, rid),
+        )
+        c.execute(
+            """
+            INSERT INTO tome_requests (uuid, discord_id, ign, kind, count, given, priority, bucket, left_from,
+                                       status, shells_spent, source, note, created_at)
+            SELECT uuid, discord_id, ign, kind, %s, 0, %s, bucket, left_from, 'open', %s, source, note, created_at
+            FROM tome_requests WHERE id = %s
+            RETURNING id
+            """,
+            (take, to_priority, moved_shells, rid),
+        )
+        new_id = c.fetchone()[0]
+        c.execute(
+            """
+            INSERT INTO tome_events (uuid, request_id, action, actor_id, actor_name, note)
+            VALUES (%s, %s, 'moved', %s, %s, %s), (%s, %s, 'moved', %s, %s, %s) RETURNING id
+            """,
+            (str(uuid), rid, discord_id, ign, f"{take} of {n - given} tomes split off to request #{new_id}, {moving}",
+             str(uuid), new_id, discord_id, ign, f"{take} tome{'s' if take != 1 else ''} split off from request #{rid}, {moving}"),
+        )
+        events.extend(r[0] for r in c.fetchall())
+    # The tome log posts a move once: from the one event that carries how many
+    # moved. Other 'moved' events (exec's, dormancy) have no count and aren't posted.
+    c.execute("UPDATE tome_events SET count = %s WHERE id = %s", (count, events[0]))
     c.execute(
         "INSERT INTO audit_log (log_type, actor_name, actor_id, action) VALUES ('tome', %s, %s, %s)",
-        (ign, discord_id, f"Changed {ign}'s request #{request_id} from {old_label} to {new_label} priority"),
+        (ign, discord_id, f"Moved {count} of {ign}'s tomes from {old_label} to {new_label} priority"),
     )
-    return old
+    return count
 
 
 def open_queue(cursor) -> list[tuple]:
@@ -311,26 +374,24 @@ def open_queue(cursor) -> list[tuple]:
 
 def queue_text(rows) -> str:
     """The queue as the panels' {{tome_queue}} shows it: a heading per bucket,
-    in serving order, and one line a member under it, marked with the heart of
-    their highest priority there. What would not fit is counted at the end.
-    Members are mentioned (a mention in an embed never pings), or named if they
-    have no linked Discord account. Keep in step with queueText in
-    TAq-Website/lib/tomes.ts."""
+    in serving order, and under it one line per member and priority, marked
+    with that priority's heart, so a member with requests at two priorities
+    shows on two lines, each where it is served. What would not fit is counted
+    at the end. Members are mentioned (a mention in an embed never pings), or
+    named if they have no linked Discord account. Keep in step with queueText
+    in TAq-Website/lib/tomes.ts."""
     if not rows:
         return "Nothing is waiting."
-    sections: dict[str, dict[str, list]] = {}
-    for ign, left, priority, bucket, discord_id in rows:
-        members = sections.setdefault(bucket, {})
+    sections: dict[str, dict[tuple[str, str], int]] = {}
+    for ign, left, priority, bucket, discord_id in rows:  # rows come in serving order
+        lines_here = sections.setdefault(bucket, {})
         who = f"<@{discord_id}>" if discord_id else f"`{ign}`"
-        if who in members:
-            members[who][0] += left
-        else:  # rows come in serving order, so the first priority seen is the highest
-            members[who] = [left, priority]
+        lines_here[(who, priority)] = lines_here.get((who, priority), 0) + left
 
     lines: list[tuple[str, str | None, int]] = []
-    for bucket, members in sections.items():
+    for bucket, lines_here in sections.items():
         lines.append((f"\n__**{BUCKET_LABELS[bucket]}**__", None, 0))
-        for who, (n, priority) in members.items():
+        for (who, priority), n in lines_here.items():
             lines.append((f"{PRIORITIES[priority][1]} {who}: {n}", who, n))
 
     text = ""
