@@ -7,6 +7,7 @@ from discord.ext import commands
 from discord.ext import pages
 
 from Helpers.database import get_blacklist, add_blacklist_entry, remove_blacklist_entry
+from Helpers.exec_gate import require_executive
 from Helpers.functions import getPlayerUUID, getNameFromUUID
 from Helpers.variables import EXEC_GUILD_IDS
 from Helpers.pagination import add_paginator_buttons
@@ -30,6 +31,8 @@ class Blacklist(commands.Cog):
                                       description='In-game name or UUID of the player'),
                   reason: discord.Option(str, name='reason', required=False, default=None,
                                          description='Reason for blacklisting (max 1000 chars)')):
+        if not await require_executive(message):
+            return
         if reason and len(reason) > 1000:
             embed = discord.Embed(title=':no_entry: Oops! Something did not go as intended.',
                                   description='Reason must be 1000 characters or fewer.',
@@ -70,6 +73,8 @@ class Blacklist(commands.Cog):
     @option("player", description="In-game name or UUID of the player", autocomplete=getBlacklistedPlayers)
     async def remove(self, message,
                      player):
+        if not await require_executive(message):
+            return
         blacklist_list = get_blacklist()
 
         # Find the player to get their UUID for removal

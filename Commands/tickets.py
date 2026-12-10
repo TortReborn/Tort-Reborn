@@ -16,6 +16,7 @@ from Helpers.tickets import (
     get_ticket_by_channel,
     get_ticket_counters,
     get_ticket_creator_ign,
+    seconds_since_last_ticket,
     set_ticket_counter,
 )
 from Helpers.variables import (
@@ -32,6 +33,7 @@ OPEN_BUTTON_CUSTOM_IDS = {
     "shell": "ticket_open:shell",
 }
 CLOSE_BUTTON_CUSTOM_ID = "ticket_close"
+OPEN_COOLDOWN_SECONDS = 10 * 60
 # Maincord roles; local_ids gives the test servers' copies under the dev bot.
 MODERATOR_ROLE_ID = local_ids.role(741298208470466592)
 SR_MODERATOR_ROLE_ID = local_ids.role(754735279692054628)
@@ -191,6 +193,15 @@ class TicketOpenView(discord.ui.View):
                     ephemeral=True,
                 )
                 return
+
+        elapsed = await asyncio.to_thread(seconds_since_last_ticket, interaction.user.id)
+        if elapsed is not None and elapsed < OPEN_COOLDOWN_SECONDS:
+            minutes = max(1, round((OPEN_COOLDOWN_SECONDS - elapsed) / 60))
+            await interaction.followup.send(
+                f"You opened a ticket recently. Please wait about {minutes} minute(s) before opening another.",
+                ephemeral=True,
+            )
+            return
 
         member = interaction.user
         if not isinstance(member, discord.Member):
