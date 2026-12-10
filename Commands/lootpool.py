@@ -43,7 +43,7 @@ class LootPool(commands.Cog):
         self.client = client
 
     RAID_DISPLAY_ORDER = ["TNA", "TCC", "NOL", "NOTG", "WTP"]
-    LOOTRUN_REGION_ORDER = ["SICamp1", "CorkusCamp1", "SKYCamp1", "MHCamp1", "NCotlCamp1", "SCotlCamp1", "EFrumaCamp1", "WFrumaCamp1"]
+    LOOTRUN_REGION_ORDER = ["SCotlCamp1", "NCotlCamp1", "CorkusCamp1", "MHCamp1", "SKYCamp1", "SICamp1", "WFrumaCamp1", "EFrumaCamp1"]
     LOOTRUN_REGION_META: dict[str, tuple] = {
         "SICamp1":    ("Silent Expanse Expedition",            (85, 227, 64, 255),  (33, 33, 33, 255)),
         "CorkusCamp1":("The Corkus Traversal",                 (237, 202, 59, 255), (107, 77, 22, 255)),
