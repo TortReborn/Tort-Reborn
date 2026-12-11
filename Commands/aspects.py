@@ -17,6 +17,7 @@ from discord.commands import SlashCommandGroup, Option
 from PIL import Image, ImageDraw, ImageFont
 
 from Helpers.classes import Guild, DB
+from Helpers.exec_gate import require_executive
 from Helpers.functions import getNameFromUUID
 from Helpers.variables import EXEC_GUILD_IDS, IS_TEST_PROFILE
 from Helpers.logger import log, INFO, WARN
@@ -154,6 +155,8 @@ class AspectDistribution(commands.Cog):
 
     @aspects.command(name="distribute", description="Given N aspects, pick next members in queue to receive them")
     async def distribute(self, ctx: discord.ApplicationContext, amount: Option(int, "Number of aspects to distribute")):
+        if not await require_executive(ctx):
+            return
         await ctx.defer()
 
         db = DB()
@@ -313,6 +316,8 @@ class AspectDistribution(commands.Cog):
 
     @blacklist.command(name="add", description="Add someone to the aspect blacklist")
     async def blacklist_add(self, ctx, user: Option(discord.Member, "Member to blacklist")):
+        if not await require_executive(ctx):
+            return
         await ctx.defer()
         
         db = DB()
@@ -337,6 +342,8 @@ class AspectDistribution(commands.Cog):
 
     @blacklist.command(name="remove", description="Remove someone from the aspect blacklist")
     async def blacklist_remove(self, ctx, user: Option(discord.Member, "Member to un-blacklist")):
+        if not await require_executive(ctx):
+            return
         await ctx.defer()
         
         db = DB()
@@ -407,6 +414,8 @@ class AspectDistribution(commands.Cog):
     @aspects.command(name="rebuild", description="Force rebuild the rotation queue")
     async def rebuild(self, ctx: discord.ApplicationContext):
         """Force rebuild the queue from current guild data."""
+        if not await require_executive(ctx):
+            return
         await ctx.defer()
         
         db = DB()

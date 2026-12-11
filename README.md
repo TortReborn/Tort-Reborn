@@ -66,8 +66,8 @@ Tort-Reborn/
 ## Getting Started
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+# Install dependencies (requirements-dev.txt adds pytest; production uses requirements.txt)
+pip install -r requirements-dev.txt
 
 # Set up your .env file (get values from a contributor)
 

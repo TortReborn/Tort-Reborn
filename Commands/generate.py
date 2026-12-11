@@ -30,6 +30,8 @@ SHELL_CONVERT_BUTTON_ID = "shells_to_aspects"
 
 def _generate_token(user: discord.User | discord.Member, app_type: str) -> str:
     """Generate a signed token carrying the user's Discord identity."""
+    if not APPLICATION_TOKEN_SECRET:
+        raise RuntimeError("APPLICATION_TOKEN_SECRET is not set; refusing to sign an application token")
     payload = json.dumps({
         "discord_id": str(user.id),
         "discord_username": user.name,
@@ -402,7 +404,9 @@ class ShellConfirmView(View):
     async def confirm(self, _: discord.ui.Button, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
 
-        # Single atomic transaction: deduct shells and credit aspects
+        # Single atomic transaction: deduct shells and credit aspects. The click
+        # checks are repeated here, since several confirm prompts can be open at once;
+        # the UPDATE locks the shells row, so a second confirm waits for the first.
         db = DB(); db.connect()
         try:
             db.cursor.execute("""
@@ -410,6 +414,8 @@ class ShellConfirmView(View):
                    SET balance                = balance - %s,
                        last_aspect_convert_at = NOW()
                  WHERE "user" = %s AND balance >= %s
+                   AND (last_aspect_convert_at IS NULL
+                        OR last_aspect_convert_at <= NOW() - INTERVAL '3 days')
              RETURNING shells, balance
             """, (self.cost, str(self.discord_id), self.cost))
             row = db.cursor.fetchone()
@@ -418,7 +424,20 @@ class ShellConfirmView(View):
                 db.connection.rollback()
                 db.close()
                 await interaction.edit_original_response(embed=None, view=None,
-                    content="You no longer have enough shells for this conversion.")
+                    content="This conversion is no longer valid: you're on cooldown or don't have enough shells.")
+                return
+
+            db.cursor.execute(
+                "SELECT uncollected_aspects FROM uncollected_raids WHERE uuid = %s",
+                (self.uuid,)
+            )
+            pending = db.cursor.fetchone()
+            if pending and pending[0] > 0:
+                db.connection.rollback()
+                db.close()
+                await interaction.edit_original_response(embed=None, view=None,
+                    content=f"You already have **{pending[0]}** uncollected aspect(s) waiting. "
+                            "Collect them before converting more shells.")
                 return
 
             shells_after, balance_after = row
