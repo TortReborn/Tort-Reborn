@@ -7,7 +7,8 @@ from discord.commands import SlashCommandGroup
 
 from Helpers.mentions import EVERYONE_PING
 from Helpers.database import DB
-from Helpers.variables import MEETING_ANNOUNCEMENT_CHANNEL_ID, EXECUTIVE_ROLE_ID, EXEC_GUILD_IDS
+from Helpers.exec_gate import SENIOR_FLOOR_RANK, has_rank_floor, require_executive
+from Helpers.variables import MEETING_ANNOUNCEMENT_CHANNEL_ID, EXEC_GUILD_IDS
 
 # =============================================================================
 # Constants
@@ -339,13 +340,14 @@ class Agenda(commands.Cog):
     # ── BAU commands ──────────────────────────────────────────────────────
 
     @bau.command(name="add", description="Add a BAU topic")
-    @commands.has_permissions(administrator=True)
     async def bau_add(
         self,
         ctx: discord.ApplicationContext,
         topic: discord.Option(str, description="Topic name", max_length=100),
         description: discord.Option(str, description="Optional description", max_length=500, required=False, default=None),
     ):
+        if not await require_executive(ctx, SENIOR_FLOOR_RANK):
+            return
         await ctx.defer(ephemeral=True)
         existing = await asyncio.to_thread(_db_get_bau_topics)
         if len(existing) >= 25:
@@ -358,12 +360,13 @@ class Agenda(commands.Cog):
             await ctx.followup.send(f"A BAU topic named **{topic}** already exists.")
 
     @bau.command(name="remove", description="Remove a BAU topic")
-    @commands.has_permissions(administrator=True)
     async def bau_remove(
         self,
         ctx: discord.ApplicationContext,
         topic: discord.Option(str, description="Topic to remove", autocomplete=_autocomplete_bau),
     ):
+        if not await require_executive(ctx, SENIOR_FLOOR_RANK):
+            return
         await ctx.defer(ephemeral=True)
         removed = await asyncio.to_thread(_db_remove_bau_topic, topic)
         if removed:
@@ -397,11 +400,8 @@ class Agenda(commands.Cog):
         topic: discord.Option(str, description="Topic name", max_length=100),
         description: discord.Option(str, description="Optional description", max_length=500, required=False, default=None),
     ):
-        # Runtime role check for EXECUTIVE_ROLE_ID
-        role = ctx.guild.get_role(EXECUTIVE_ROLE_ID)
-        if role not in ctx.author.roles:
-            return await ctx.respond("You need the Executive role to request topics.", ephemeral=True)
-
+        if not await require_executive(ctx):
+            return
         await ctx.defer(ephemeral=True)
         existing = await asyncio.to_thread(_db_get_req_topics)
         if len(existing) >= 25:
@@ -429,10 +429,9 @@ class Agenda(commands.Cog):
         if not target:
             return await ctx.followup.send("Topic not found.")
 
-        is_admin = ctx.author.guild_permissions.administrator
         is_owner = target["submitted_by"] == ctx.author.id
-        if not is_admin and not is_owner:
-            return await ctx.followup.send("You can only remove your own topics (or be an admin).")
+        if not is_owner and not await has_rank_floor(ctx.author.id, SENIOR_FLOOR_RANK):
+            return await ctx.followup.send(f"You can only remove your own topics (or be {SENIOR_FLOOR_RANK} or higher).")
 
         removed = await asyncio.to_thread(_db_remove_req_topic, topic_id)
         if removed:
@@ -461,8 +460,9 @@ class Agenda(commands.Cog):
     # ── Interactive post flow ─────────────────────────────────────────────
 
     @agenda.command(name="post", description="Create and post a meeting agenda")
-    @commands.has_permissions(manage_roles=True)
     async def post(self, ctx: discord.ApplicationContext):
+        if not await require_executive(ctx):
+            return
         invoker_id = ctx.author.id
 
         # Step 1: BAU topic selection
