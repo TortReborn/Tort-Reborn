@@ -33,7 +33,7 @@ OPEN_BUTTON_CUSTOM_IDS = {
     "shell": "ticket_open:shell",
 }
 CLOSE_BUTTON_CUSTOM_ID = "ticket_close"
-OPEN_COOLDOWN_SECONDS = 10 * 60
+OPEN_COOLDOWN_SECONDS = 60
 # Maincord roles; local_ids gives the test servers' copies under the dev bot.
 MODERATOR_ROLE_ID = local_ids.role(741298208470466592)
 SR_MODERATOR_ROLE_ID = local_ids.role(754735279692054628)
@@ -196,10 +196,9 @@ class TicketOpenView(discord.ui.View):
 
         elapsed = await asyncio.to_thread(seconds_since_last_ticket, ticket_type, interaction.user.id)
         if elapsed is not None and elapsed < OPEN_COOLDOWN_SECONDS:
-            minutes = max(1, round((OPEN_COOLDOWN_SECONDS - elapsed) / 60))
             await interaction.followup.send(
                 f"You opened a {_ticket_label(ticket_type).lower()} ticket recently. "
-                f"Please wait about {minutes} minute(s) before opening another.",
+                "Please wait a minute before opening another.",
                 ephemeral=True,
             )
             return
