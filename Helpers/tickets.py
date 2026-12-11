@@ -156,8 +156,9 @@ def create_ticket_record(
         db.close()
 
 
-def seconds_since_last_ticket(opener_discord_id: int) -> float | None:
-    """Seconds since this user last opened a ticket of any type, or None if never."""
+def seconds_since_last_ticket(ticket_type: str, opener_discord_id: int) -> float | None:
+    """Seconds since this user last opened a ticket of this type, or None if never."""
+    _validate_ticket_type(ticket_type)
     db = DB()
     db.connect()
     try:
@@ -166,9 +167,10 @@ def seconds_since_last_ticket(opener_discord_id: int) -> float | None:
             """
             SELECT EXTRACT(EPOCH FROM (now() - MAX(created_at)))
             FROM support_tickets
-            WHERE opener_discord_id = %s
+            WHERE ticket_type = %s
+              AND opener_discord_id = %s
             """,
-            (opener_discord_id,),
+            (ticket_type, opener_discord_id),
         )
         row = db.cursor.fetchone()
         db.connection.commit()

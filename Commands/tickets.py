@@ -194,11 +194,12 @@ class TicketOpenView(discord.ui.View):
                 )
                 return
 
-        elapsed = await asyncio.to_thread(seconds_since_last_ticket, interaction.user.id)
+        elapsed = await asyncio.to_thread(seconds_since_last_ticket, ticket_type, interaction.user.id)
         if elapsed is not None and elapsed < OPEN_COOLDOWN_SECONDS:
             minutes = max(1, round((OPEN_COOLDOWN_SECONDS - elapsed) / 60))
             await interaction.followup.send(
-                f"You opened a ticket recently. Please wait about {minutes} minute(s) before opening another.",
+                f"You opened a {_ticket_label(ticket_type).lower()} ticket recently. "
+                f"Please wait about {minutes} minute(s) before opening another.",
                 ephemeral=True,
             )
             return
