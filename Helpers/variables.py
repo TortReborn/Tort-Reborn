@@ -646,7 +646,7 @@ claims = {
         "connections": [
             "Illuminant Path",
             "Canyon Walkway",
-            "Wizard tower",
+            "Wizard Tower",
             "Workshop Glade"
         ],
     },
@@ -676,7 +676,7 @@ claims = {
         "connections": [
             "Paths of Sludge",
             "Toxic Caves",
-            "Gateway  to Nothing"
+            "Gateway to Nothing"
         ],
     },
     "Swamp": {
@@ -695,7 +695,7 @@ claims = {
         "connections": [
             "Cinfras",
             "Dark Forest Village",
-            "Taylor Cemetery",
+            "Talor Cemetery",
             "Fungal Grove",
             "Fallen Village"
         ],
@@ -711,7 +711,7 @@ claims = {
             "Skien's Island"
         ],
     },
-    "Ragni-Detlas": {
+    "Wynn": {
         "hq": "Corrupted Warfront",
         "connections": [
             "Corrupted Orchard",
@@ -720,6 +720,29 @@ claims = {
             "Roots of Corruption",
             "Corrupted Road",
             "Akias Ruins"
+        ],
+    },
+    # Fruma has two HQ spots; either one is the Fruma claim.
+    "Fruma (Fort Tericen)": {
+        "label": "Fruma",
+        "hq": "Fort Tericen",
+        "connections": [
+            "Alder Understory",
+            "Citadel's Shadow",
+            "Hyloch",
+            "Lake Rieke",
+            "Feuding Houses"
+        ],
+    },
+    "Fruma (Forts in Fall)": {
+        "label": "Fruma",
+        "hq": "Forts in Fall",
+        "connections": [
+            "Fort Torann",
+            "Royal Dam",
+            "The Frog Bog",
+            "Espren",
+            "The Lumbermill"
         ],
     }
 }

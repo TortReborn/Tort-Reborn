@@ -284,11 +284,25 @@ def _load_territory_externals():
     return _TERRITORY_EXTERNALS_CACHE
 
 
+def claim_label(claim_name: str, cfg: Dict) -> str:
+    """The name members see: Fruma's two HQ entries both read "Fruma"."""
+    return cfg.get("label", claim_name)
+
+
 def _get_claim_by_hq(hq_name: str):
     for claim_name, cfg in claims.items():
         if cfg.get("hq") == hq_name:
-            return claim_name, cfg
+            return claim_label(claim_name, cfg), cfg
     return None, None
+
+
+def _was_defenders_hq(territory: str, previous: Dict) -> bool:
+    """Whether the defender's HQ stood on this territory before it was taken.
+
+    A claim can list several HQ spots (Fruma has two), and a guild holding one
+    of them may keep its HQ in the other; taking that one is not a snipe.
+    """
+    return bool((previous.get(territory) or {}).get("hq"))
 
 
 def _hq_connections_by_hq():
@@ -356,6 +370,8 @@ def find_recent_snipes(owner_changes: dict, previous: dict, current: dict) -> li
         attacker = change['new']['owner']
         defender = change['old']['owner']
         if territory not in hqs or attacker in (None, '', 'None', 'Unclaimed'):
+            continue
+        if not _was_defenders_hq(territory, previous):
             continue
         if defender in (None, '', 'None', 'Unclaimed'):
             continue
@@ -531,15 +547,15 @@ class TerritoryTracker(commands.Cog):
                             attacker_prefix = discord.utils.escape_markdown(new_data.get(lost_terr, {}).get("guild", {}).get("prefix", "???"))
                             if should_ping_spearhead:
                                 mention = f"<@&{SPEARHEAD_ROLE_ID}>"
-                                msg = f"{mention} **Attack on {claim_name}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
+                                msg = f"{mention} **Attack on {claim_label(claim_name, cfg)}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
                             else:
-                                msg = f"**Attack on {claim_name}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
+                                msg = f"**Attack on {claim_label(claim_name, cfg)}!** {terr_type.capitalize()} **{lost_terr}** taken by **{attacker} [{attacker_prefix}]**"
                         else:
                             if should_ping_spearhead:
                                 mention = f"<@&{SPEARHEAD_ROLE_ID}>"
-                                msg = f"{mention} **Attack on {claim_name}!** A {terr_type} was taken."
+                                msg = f"{mention} **Attack on {claim_label(claim_name, cfg)}!** A {terr_type} was taken."
                             else:
-                                msg = f"**Attack on {claim_name}!** A {terr_type} was taken."
+                                msg = f"**Attack on {claim_label(claim_name, cfg)}!** A {terr_type} was taken."
 
                         if alert_chan:
                             await alert_chan.send(msg, allowed_mentions=role_ping(SPEARHEAD_ROLE_ID))
@@ -592,7 +608,8 @@ class TerritoryTracker(commands.Cog):
                 # Check if this is an HQ capture by The Aquarium
                 if (terr in hq_territories and
                     old['owner'] != 'The Aquarium' and
-                    new['owner'] == 'The Aquarium'):
+                    new['owner'] == 'The Aquarium' and
+                    _was_defenders_hq(terr, old_data)):
 
                     # Find which claim this HQ belongs to
                     claim_name, _ = _get_claim_by_hq(terr)

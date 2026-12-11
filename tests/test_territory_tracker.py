@@ -14,11 +14,12 @@ from Tasks import territory_tracker as tt
 from Tasks.territory_tracker import TerritoryTracker
 
 
-def _terr(guild_name, prefix, acquired="2026-01-01T00:00:00Z"):
+def _terr(guild_name, prefix, acquired="2026-01-01T00:00:00Z", hq=False):
     return {
         "guild": {"uuid": "u", "name": guild_name, "prefix": prefix},
         "acquired": acquired,
         "location": {"start": [0, 0], "end": [1, 1]},
+        "hq": hq,
     }
 
 
@@ -98,6 +99,7 @@ async def test_global_snipe_counts_links_at_takeover(monkeypatch, link_offset, h
     monkeypatch.setattr(tt, "get_connections", lambda name: ["Gate", "Farm"])
     monkeypatch.setattr(tt, "_TERRITORY_EXTERNALS_CACHE", {"Test HQ": ["Gate", "Farm", "Hill", "Woods"]})
     old = {name: _terr("Guild A", "AAA", earlier) for name in ("Test HQ", "Gate", "Farm", "Hill", "Woods")}
+    old["Test HQ"] = _terr("Guild A", "AAA", earlier, hq=True)
     new = {
         **old,
         "Test HQ": _terr("Guild B", "BBB", capture.isoformat()),
@@ -203,3 +205,47 @@ def test_patch_advances_the_timestamp_the_website_etag_uses(territory_row):
 
     _, after, _ = _row(territory_row)
     assert after > before
+
+
+def test_the_corrupted_warfront_claim_is_called_wynn():
+    assert tt._get_claim_by_hq("Corrupted Warfront")[0] == "Wynn"
+
+
+def test_either_fruma_hq_is_the_fruma_claim_and_can_be_sniped():
+    import json
+    from Helpers.variables import claims
+    routes = json.load(open("data/territories_verbose.json", encoding="utf-8"))
+    externals = json.load(open("data/territory_externals.json", encoding="utf-8"))
+    for hq in ("Fort Tericen", "Forts in Fall"):
+        assert hq in tt.get_all_hq_territories()
+        label, cfg = tt._get_claim_by_hq(hq)
+        assert label == "Fruma"
+        assert sorted(cfg["connections"]) == sorted(routes[hq]["Trading Routes"])
+        # more than one external, or the snipe difficulty check can never pass
+        assert len(externals[hq]) > 1
+        assert not set(externals[hq]) & set(cfg["connections"])
+    assert tt.claim_label("Wynn", claims["Wynn"]) == "Wynn"
+
+
+def test_a_fruma_snipe_counts_when_the_defender_held_its_surroundings():
+    import json
+    externals = json.load(open("data/territory_externals.json", encoding="utf-8"))
+    data = {t: {"guild": {"name": "Defender"}} for t in externals["Fort Tericen"]}
+    assert tt._evaluate_hq_difficulty("Fort Tericen", "Defender", data)[0]
+    assert not tt._evaluate_hq_difficulty("Fort Tericen", "Someone Else", data)[0]
+
+
+@pytest.mark.parametrize("hq_at, sniped", [("Fort Tericen", True), ("Forts in Fall", False)])
+def test_taking_a_fruma_spot_is_a_snipe_only_where_the_hq_stood(hq_at, sniped):
+    import json
+    routes = json.load(open("data/territories_verbose.json", encoding="utf-8"))
+    capture = datetime.now(timezone.utc) - timedelta(minutes=1)
+    earlier = (capture - timedelta(days=1)).isoformat()
+    old = {name: _terr("Defender", "DEF", earlier, hq=name == hq_at) for name in routes}
+    new = {**old, "Fort Tericen": _terr("Attacker", "ATK", capture.isoformat())}
+    change = {"old": {"owner": "Defender", "acquired": earlier},
+              "new": {"owner": "Attacker", "acquired": capture.isoformat()}}
+
+    snipes = tt.find_recent_snipes({"Fort Tericen": change}, old, new)
+
+    assert [s["territory"] for s in snipes] == (["Fort Tericen"] if sniped else [])
