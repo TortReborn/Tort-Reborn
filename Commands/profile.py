@@ -268,7 +268,7 @@ class Profile(commands.Cog):
         contexts={discord.InteractionContextType.guild, discord.InteractionContextType.bot_dm, discord.InteractionContextType.private_channel},
     )
     @external_rate_limit()
-    async def profile(self, ctx: discord.ApplicationContext, name: discord.Option(str, required=True), days: discord.Option(int, min_value=1, max_value=30, default=7)):
+    async def profile(self, ctx: discord.ApplicationContext, name: discord.Option(str, required=True), days: discord.Option(int, min_value=1, default=7)):
         await ctx.defer()
         player = await asyncio.to_thread(PlayerStats, name, days)
         if player.error:
