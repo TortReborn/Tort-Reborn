@@ -246,19 +246,6 @@ SCHEMA = [
     # any are unspent.
     'ALTER TABLE card_wallet ADD COLUMN IF NOT EXISTS bait_reels SMALLINT NOT NULL DEFAULT 0',
     'ALTER TABLE card_collection ADD COLUMN IF NOT EXISTS stars SMALLINT NOT NULL DEFAULT 0',
-    # Stars used to start at 1 for an unfused card, which made every count one
-    # higher than the number of merges behind it. They now count fusions, so a
-    # plain card is 0★. Shift any pre-existing rows down once.
-    '''
-    DO $$
-    BEGIN
-        IF EXISTS (SELECT 1 FROM card_collection WHERE stars >= 1)
-           AND NOT EXISTS (SELECT 1 FROM card_collection WHERE stars = 0) THEN
-            UPDATE card_collection SET stars = stars - 1;
-        END IF;
-        ALTER TABLE card_collection ALTER COLUMN stars SET DEFAULT 0;
-    END $$;
-    ''',
     # Stars live on the copy, not on the card, so a 1★ and a 2★ of the same
     # character are separate stacks that can be held and traded apart.
     '''
@@ -323,18 +310,6 @@ SCHEMA = [
     'ON card_trades (from_user, completed_at)',
     'CREATE INDEX IF NOT EXISTS card_trades_to_user_at_idx '
     'ON card_trades (to_user, completed_at)',
-    # Self-limiting: old keys stop existing after this runs once.
-    """
-    UPDATE card_awards SET award = 'tier-' || CASE substring(award from 6)
-        WHEN 'common' THEN 'normal'
-        WHEN 'uncommon' THEN 'unique'
-        WHEN 'epic' THEN 'legendary'
-        WHEN 'legendary' THEN 'fabled'
-        WHEN 'fabled' THEN 'mythic'
-        ELSE substring(award from 6) END
-    WHERE award IN ('tier-common', 'tier-uncommon', 'tier-epic',
-                    'tier-legendary', 'tier-fabled');
-    """,
     """
     CREATE TABLE IF NOT EXISTS card_pulls (
         id        BIGSERIAL     PRIMARY KEY,
