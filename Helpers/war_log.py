@@ -183,8 +183,8 @@ def sweep_pending(territories: dict, now_ms: int | None = None) -> dict:
             LEFT JOIN LATERAL (
                 SELECT exchange_time, defender_name FROM territory_exchanges
                 WHERE territory = w.territory AND attacker_name = %s
-                  AND extract(epoch FROM exchange_time) * 1000
-                      BETWEEN w.ended_at - %s AND w.ended_at + %s
+                  AND exchange_time BETWEEN to_timestamp((w.ended_at - %s) / 1000.0)
+                                        AND to_timestamp((w.ended_at + %s) / 1000.0)
                 ORDER BY abs(extract(epoch FROM exchange_time) * 1000 - w.ended_at)
                 LIMIT 1
             ) e ON true

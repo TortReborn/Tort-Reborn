@@ -13,7 +13,7 @@ from discord.ext import tasks, commands
 
 from Helpers.mentions import role_ping
 from Helpers.logger import log, INFO, ERROR
-from Helpers.database import DB
+from Helpers.database import DB, apply_schema
 from Helpers.snipe_utils import get_connections
 from Helpers.war_log import acquired_time, confirm_captures, sweep_pending, war_footer
 from Helpers.variables import (
@@ -151,36 +151,31 @@ def save_territory_exchanges(owner_changes: dict, recent_snipes: list[dict] | No
         db = DB()
         db.connect()
 
-        # Ensure table + indexes exist (matches website schema)
-        db.cursor.execute("""
+        # Ensure tables + indexes exist (matches website schema)
+        apply_schema(db.cursor, [
+            """
             CREATE TABLE IF NOT EXISTS territory_exchanges (
                 exchange_time TIMESTAMPTZ NOT NULL,
                 territory     VARCHAR(100) NOT NULL,
                 attacker_name VARCHAR(100) NOT NULL,
                 defender_name VARCHAR(100)
             )
-        """)
-        # Drop NOT NULL on defender_name for existing tables (season start = no defenders)
-        db.cursor.execute("""
-            ALTER TABLE territory_exchanges
-            ALTER COLUMN defender_name DROP NOT NULL
-        """)
-        db.cursor.execute("""
+            """,
+            """
             CREATE INDEX IF NOT EXISTS idx_te_territory_time
             ON territory_exchanges (territory, exchange_time DESC)
-        """)
-        db.cursor.execute("""
+            """,
+            """
             CREATE INDEX IF NOT EXISTS idx_te_time
             ON territory_exchanges (exchange_time)
-        """)
-
-        # Ensure guild_prefixes table exists
-        db.cursor.execute("""
+            """,
+            """
             CREATE TABLE IF NOT EXISTS guild_prefixes (
                 guild_name   VARCHAR(100) PRIMARY KEY,
                 guild_prefix VARCHAR(10) NOT NULL
             )
-        """)
+            """,
+        ])
 
         guilds_seen = {}  # name -> prefix
 

@@ -24,7 +24,7 @@ from typing import Literal, TypedDict
 
 from psycopg2.extras import execute_values
 
-from Helpers.database import DB
+from Helpers.database import DB, apply_schema
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CARD_SET_PATH = os.path.join(BASE, "data", "cards.json")
@@ -584,8 +584,7 @@ def db_ensure_tables():
     db = DB()
     db.connect()
     try:
-        for stmt in SCHEMA:
-            db.cursor.execute(stmt)
+        apply_schema(db.cursor, SCHEMA)
         db.connection.commit()
     finally:
         db.close()
