@@ -115,7 +115,9 @@ def test_post_leave_prompts_falls_back_past_cap(temp_db, monkeypatch):
     leavers = [(U1, f'p{i}', 'recruit') for i in range(lp.MAX_PROMPTS_PER_CYCLE + 1)]
 
     posted = run(lp.post_leave_prompts(None, channel, leavers, fallback_embed=fallback))
-    assert posted == [] and channel.sent == [(fallback, None)]
+    # Every posted message's id comes back so guild_member_events can edit it later;
+    # only real prompts get a member_leave_prompts row.
+    assert posted == [9001] and channel.sent == [(fallback, None)]
     temp_db.cursor.execute("SELECT COUNT(*) FROM member_leave_prompts")
     assert temp_db.cursor.fetchone() == (0,)
 
@@ -178,6 +180,6 @@ def test_guild_account_leaving_gets_no_buttons(temp_db, monkeypatch):
     assert len(channel.sent) == 2
     woealer_embed, woealer_view = channel.sent[0]
     assert woealer_embed.title == 'Guild Account Left' and woealer_view is None
-    assert posted == [9002]
+    assert posted == [9001, 9002]
     cur.execute("SELECT ign FROM member_leave_prompts")
     assert cur.fetchall() == [('human',)]
