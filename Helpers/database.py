@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -232,6 +233,39 @@ class DB:
                 except Exception:
                     pass
             cls._pools.clear()
+
+
+_ADD_COLUMN_RE = re.compile(
+    r"^\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+(\w+)\b", re.IGNORECASE)
+_CREATE_INDEX_RE = re.compile(
+    r"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)\b", re.IGNORECASE)
+
+
+def apply_schema(cursor, statements):
+    """Run idempotent schema statements, skipping the ones with nothing to do.
+
+    IF NOT EXISTS does not make DDL cheap: ADD COLUMN takes ACCESS EXCLUSIVE and
+    CREATE INDEX takes SHARE on the table before Postgres notices there is
+    nothing to do. Behind any long reader that lock queues, and every query on
+    the table then queues behind it, the nightly pg_dump included.
+    """
+    for stmt in statements:
+        add_column = _ADD_COLUMN_RE.match(stmt)
+        create_index = _CREATE_INDEX_RE.match(stmt)
+        if add_column:
+            table, column = (name.lower() for name in add_column.groups())
+            cursor.execute(
+                "SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(%s) "
+                "AND attname = %s AND NOT attisdropped",
+                (table, column),
+            )
+            if cursor.fetchone():
+                continue
+        elif create_index:
+            cursor.execute("SELECT to_regclass(%s)", (create_index.group(1).lower(),))
+            if cursor.fetchone()[0] is not None:
+                continue
+        cursor.execute(stmt)
 
 
 class BatchBaselineQueryError(RuntimeError):

@@ -12,7 +12,7 @@ import discord
 import emoji
 from discord.ext import commands, tasks
 
-from Helpers.database import DB
+from Helpers.database import DB, apply_schema
 from Helpers.item_tooltip import ItemTooltipBridge, without_item_codes
 from Helpers.logger import ERROR, INFO, WARN, log
 from Helpers.variables import (
@@ -554,7 +554,7 @@ class GuildChatBridge(commands.Cog):
 
 def _ensure_state_table():
     with DB() as db:
-        db.cursor.execute(
+        apply_schema(db.cursor, [
             """
             CREATE TABLE IF NOT EXISTS guild_chat_bridge_state (
                 id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
@@ -562,9 +562,9 @@ def _ensure_state_table():
                 webhook_id BIGINT,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
-            """
-        )
-        db.cursor.execute("ALTER TABLE guild_chat_bridge_state ADD COLUMN IF NOT EXISTS webhook_id BIGINT")
+            """,
+            "ALTER TABLE guild_chat_bridge_state ADD COLUMN IF NOT EXISTS webhook_id BIGINT",
+        ])
         db.connection.commit()
 
 

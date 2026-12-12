@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from Helpers.database import DB
+from Helpers.database import DB, apply_schema
 
 
 TICKET_TYPES = {"war", "shell"}
@@ -52,10 +52,10 @@ def ensure_ticket_storage(db: DB):
           UNIQUE (ticket_type, ticket_number)
         )
     """)
-    db.cursor.execute("""
+    apply_schema(db.cursor, ["""
         CREATE INDEX IF NOT EXISTS idx_support_tickets_opener
           ON support_tickets(ticket_type, opener_discord_id, status)
-    """)
+    """])
     for ticket_type, seed in TICKET_COUNTER_SEEDS.items():
         db.cursor.execute(
             "INSERT INTO bot_settings (key, value) VALUES (%s, %s) ON CONFLICT DO NOTHING",
