@@ -391,6 +391,9 @@ def card_db(monkeypatch):
         pytest.skip("local dev database unreachable (DB_* in .env must point at loopback)")
     cur = conn.cursor()
     cur.execute("""
+        CREATE TEMP TABLE card_locks (
+            "user" BIGINT NOT NULL, card VARCHAR(64) NOT NULL,
+            PRIMARY KEY ("user", card));
         CREATE TEMP TABLE card_collection (
             "user" BIGINT NOT NULL, card VARCHAR(64) NOT NULL,
             count INT NOT NULL DEFAULT 1, stars SMALLINT NOT NULL DEFAULT 0,
@@ -1414,3 +1417,135 @@ def test_a_list_over_a_shrunk_limit_keeps_its_wishes_until_trimmed(card_db):
     assert cardlib.db_remove_wish(USER, "b")               # 2/3
     assert cardlib.db_add_wish(USER, "e", limit) == "added"
     assert cardlib.db_add_wish(USER, "f", limit) == "full"
+
+
+def test_card_lock_persists_for_every_star_and_can_be_removed(card_db):
+    give(card_db, USER, "bob", 4)
+    give(card_db, USER, "bob", 2, stars=3)
+    give(card_db, OTHER, "bob", 1)
+    assert cardlib.db_set_card_lock(USER, "bob", True)
+    assert cardlib.db_set_card_lock(USER, "bob", True)
+    assert cardlib.db_get_collection(USER)["bob"] == {
+        "total": 6, "levels": {0: 4, 3: 2}, "locked": True}
+    assert not cardlib.db_get_collection(OTHER)["bob"]["locked"]
+    assert cardlib.db_set_card_lock(USER, "bob", False)
+    assert not cardlib.db_get_collection(USER)["bob"]["locked"]
+    assert not cardlib.db_set_card_lock(USER, "missing", True)
+
+
+@pytest.mark.parametrize("operation", ["fuse", "discard", "merge"])
+def test_locked_cards_cannot_be_consumed(card_db, operation):
+    give(card_db, USER, "a", 6)
+    give(card_db, USER, "b", 1)
+    fund(card_db, USER, 100)
+    cardlib.db_set_card_lock(USER, "a", True)
+    with pytest.raises(cardlib.CardLocked):
+        if operation == "fuse":
+            cardlib.db_fuse(USER, "a", 0, 1, 3, 15)
+        elif operation == "discard":
+            cardlib.db_discard(USER, "a", 1, ["c"])
+        else:
+            cardlib.db_merge(USER, ["b", "a"], "c")
+    assert held(card_db, USER, "a") == {0: 6}
+    assert held(card_db, USER, "b") == {0: 1}
+    assert held(card_db, USER, "c") == {}
+    assert pearls(card_db, USER) == 100
+    cardlib.db_set_card_lock(USER, "a", False)
+    assert cardlib.db_merge(USER, ["b", "a"], "c") is not None
+
+
+def test_locked_limited_card_cannot_be_merged(card_db):
+    a = seed_member(card_db, 1)
+    b = seed_member(card_db, 2)
+    cardlib.db_set_card_lock(USER, b, True)
+    with pytest.raises(cardlib.CardLocked):
+        cardlib.db_merge_limited(USER, [a, b])
+    assert held(card_db, USER, a) == {0: 1}
+    assert held(card_db, USER, b) == {0: 1}
+
+
+@pytest.mark.parametrize("owner, slug", [(USER, "a"), (OTHER, "b")])
+def test_either_players_lock_stops_a_posted_trade(card_db, owner, slug):
+    give(card_db, USER, "a", 2, stars=2)
+    give(card_db, OTHER, "b", 3)
+    cardlib.db_set_card_lock(owner, slug, True)
+    with pytest.raises(cardlib.CardLocked):
+        trade([("a", 2, 1)], [("b", 0, 1)])
+    assert held(card_db, USER, "a") == {2: 2}
+    assert held(card_db, OTHER, "b") == {0: 3}
+    card_db.execute('SELECT COUNT(*) FROM card_trades')
+    assert card_db.fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_locked_cards_stay_visible_but_leave_consumption_pickers(monkeypatch):
+    owned = collection(locked={0: 6, 2: 3}, free={0: 6})
+    owned["locked"]["locked"] = True
+    monkeypatch.setattr(cardlib, "db_get_collection", lambda uid: owned)
+    monkeypatch.setattr(cardlib, "get_card", lambda slug: card(slug, "unique"))
+    monkeypatch.setattr(cardlib, "db_get_member_cards", lambda slugs: {})
+    ctx = types.SimpleNamespace(
+        interaction=types.SimpleNamespace(user=types.SimpleNamespace(id=USER)),
+        value="", options={})
+    for picker in (cmd._autocomplete_fusable, cmd._autocomplete_mergeable,
+                   cmd._autocomplete_discardable):
+        choices = await picker(ctx)
+        assert choices and all(c.value.split(":")[0] == "free" for c in choices)
+    assert await cmd._autocomplete_locked(ctx) == ["locked"]
+    assert await cmd._autocomplete_lockable(ctx) == ["free"]
+    assert len(await cmd._held_stacks(USER)) == 3
+    assert len(await cmd._held_stacks(USER, unlocked_only=True)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["fuse", "discard", "merge", "merge_limited"])
+async def test_stale_consumption_returns_the_unlock_hint(monkeypatch, operation):
+    def locked(*args):
+        raise cardlib.CardLocked
+
+    monkeypatch.setattr(cardlib, "db_" + operation, locked)
+    monkeypatch.setattr(cardlib, "db_get_wishes", lambda uid: [])
+    a, b = card("a", "unique"), card("b", "unique")
+    if operation == "fuse":
+        result = await cmd._do_fuse(USER, a, 0)
+    elif operation == "discard":
+        result = await cmd._do_discard(USER, a, 1)
+    else:
+        result = await getattr(cmd, "_do_" + operation)(USER, [a, b])
+    assert "Card locked" in result[0].description
+    assert "/card unlock" in result[0].description
+    assert result[1] is None
+
+
+def test_consumption_holds_the_players_lock_until_transaction_end(card_db):
+    from tests.conftest import _dev_connection
+
+    other = _dev_connection()
+    try:
+        cardlib._check_card_locks(TxDB(card_db.connection), USER, ["a"])
+        with other.cursor() as cur:
+            cur.execute('SELECT pg_try_advisory_xact_lock(%s)', (USER,))
+            assert cur.fetchone()[0] is False
+            card_db.connection.rollback()
+            cur.execute('SELECT pg_try_advisory_xact_lock(%s)', (USER,))
+            assert cur.fetchone()[0] is True
+    finally:
+        other.close()
+
+
+@pytest.mark.asyncio
+async def test_accepting_a_trade_after_a_card_is_locked_closes_the_offer(monkeypatch):
+    def locked(*args):
+        raise cardlib.CardLocked
+
+    monkeypatch.setattr(cardlib, "db_trade", locked)
+    view = cmd.TradeView(
+        types.SimpleNamespace(id=USER, mention="<@1>", display_name="Ann"),
+        types.SimpleNamespace(id=OTHER, mention="<@2>", display_name="Bob"),
+        [cmd.TradeLine(card("a", "normal"), 0, 1)],
+        [cmd.TradeLine(card("b", "normal"), 0, 1)])
+    reply = Reply()
+    await view.accept.callback(reply)
+    assert view.state == "locked"
+    assert "Card locked" in reply.edits[-1]["embed"].description
+    assert all(child.disabled for child in view.children)

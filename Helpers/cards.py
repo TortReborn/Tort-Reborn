@@ -217,6 +217,13 @@ TIER_COMPLETE_PEARLS = {
 }
 
 SCHEMA = [
+    '''
+    CREATE TABLE IF NOT EXISTS card_locks (
+        "user" BIGINT NOT NULL,
+        card VARCHAR(64) NOT NULL,
+        PRIMARY KEY ("user", card)
+    );
+    ''',
     """
     CREATE TABLE IF NOT EXISTS card_wallet (
         "user"       BIGINT      PRIMARY KEY,
@@ -1042,18 +1049,61 @@ def db_upgrade_tank(user_id: int, to_tier: int) -> bool:
 # DB — collection
 # =============================================================================
 
+class CardLocked(Exception):
+    pass
+
+
+def _check_card_locks(db, user_id: int, slugs: list[str]):
+    db.cursor.execute('SELECT pg_advisory_xact_lock(%s)', (user_id,))
+    db.cursor.execute(
+        'SELECT card FROM card_locks WHERE "user" = %s AND card = ANY(%s)',
+        (user_id, slugs))
+    if db.cursor.fetchone():
+        raise CardLocked
+
+
+def db_set_card_lock(user_id: int, slug: str, locked: bool) -> bool:
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute('SELECT pg_advisory_xact_lock(%s)', (user_id,))
+        db.cursor.execute(
+            'SELECT 1 FROM card_collection '
+            'WHERE "user" = %s AND card = %s AND count > 0', (user_id, slug))
+        if not db.cursor.fetchone():
+            db.connection.rollback()
+            return False
+        if locked:
+            db.cursor.execute(
+                'INSERT INTO card_locks ("user", card) VALUES (%s, %s) '
+                'ON CONFLICT ("user", card) DO NOTHING', (user_id, slug))
+        else:
+            db.cursor.execute(
+                'DELETE FROM card_locks WHERE "user" = %s AND card = %s',
+                (user_id, slug))
+        db.connection.commit()
+        return True
+    except Exception:
+        db.connection.rollback()
+        raise
+    finally:
+        db.close()
+
+
 def db_get_collection(user_id: int) -> dict:
     """slug -> {"total": copies at every level, "levels": {star: count}}."""
     db = DB()
     db.connect()
     try:
         db.cursor.execute(
-            'SELECT card, stars, count FROM card_collection '
+            'SELECT card, stars, count, EXISTS ('
+            'SELECT 1 FROM card_locks l WHERE l."user" = c."user" AND l.card = c.card) '
+            'FROM card_collection c '
             'WHERE "user" = %s AND count > 0 ORDER BY card, stars',
             (user_id,))
         out = {}
-        for card, stars, count in db.cursor.fetchall():
-            e = out.setdefault(card, {"total": 0, "levels": {}})
+        for card, stars, count, locked in db.cursor.fetchall():
+            e = out.setdefault(card, {"total": 0, "levels": {}, "locked": locked})
             e["levels"][stars] = count
             e["total"] += count
         return out
@@ -1108,6 +1158,7 @@ def db_fuse(user_id: int, slug: str, from_star: int, steps: int,
     db = DB()
     db.connect()
     try:
+        _check_card_locks(db, user_id, [slug])
         db.cursor.execute(
             'SELECT stars, count FROM card_collection '
             'WHERE "user" = %s AND card = %s AND count > 0 FOR UPDATE',
@@ -1217,6 +1268,9 @@ def db_trade(trade_id: str, from_user: int, to_user: int,
             db.connection.rollback()
             return {"status": "already_completed"}
 
+        for owner, stacks in ((from_user, give), (to_user, want)):
+            _check_card_locks(db, owner, [slug for slug, _, _ in stacks])
+
         debit_rows = [(owner, slug, star, count)
                       for owner, slug, star, count, _ in transfers]
         execute_values(
@@ -1309,6 +1363,7 @@ def db_discard(user_id: int, slug: str, count: int, outputs: list) -> dict | Non
     db = DB()
     db.connect()
     try:
+        _check_card_locks(db, user_id, [slug])
         db.cursor.execute(
             'UPDATE card_collection SET count = count - %s '
             'WHERE "user" = %s AND card = %s AND stars = 0 AND count >= %s '
@@ -1352,6 +1407,7 @@ def db_merge(user_id: int, inputs: list, output: str) -> dict | None:
     db = DB()
     db.connect()
     try:
+        _check_card_locks(db, user_id, list(spent))
         db.cursor.execute(
             'SELECT 1 FROM card_collection '
             'WHERE "user" = %s AND card = %s AND count > 0', (user_id, output))
@@ -1529,6 +1585,7 @@ def db_merge_limited(user_id: int, slugs: list, rng: random.Random | None = None
     db = DB()
     db.connect()
     try:
+        _check_card_locks(db, user_id, slugs)
         db.cursor.execute(
             'SELECT card FROM card_collection '
             'WHERE "user" = %s AND card = ANY(%s) AND stars = 0 AND count >= 1 '

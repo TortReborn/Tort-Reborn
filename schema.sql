@@ -1278,6 +1278,12 @@ CREATE TABLE IF NOT EXISTS card_collection (
     PRIMARY KEY ("user", card, stars)
 );
 
+CREATE TABLE IF NOT EXISTS card_locks (
+    "user" BIGINT NOT NULL,
+    card VARCHAR(64) NOT NULL,
+    PRIMARY KEY ("user", card)
+);
+
 -- Wishes bias which card lands inside a tier, never the tier odds themselves.
 -- Only epics and legendaries may be wished for.
 CREATE TABLE IF NOT EXISTS card_wishlist (

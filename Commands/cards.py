@@ -258,7 +258,8 @@ def _parse_stack(value: str) -> tuple[str, int] | None:
     return (slug, int(star)) if star.isdigit() else None
 
 
-async def _held_stacks(user_id: int, typed: str = "", resolve_member=True):
+async def _held_stacks(user_id: int, typed: str = "", resolve_member=True,
+                       unlocked_only=False):
     owned = await asyncio.to_thread(cardlib.db_get_collection, user_id)
     if not owned:
         return []
@@ -268,6 +269,8 @@ async def _held_stacks(user_id: int, typed: str = "", resolve_member=True):
 
     out = []
     for slug, entry in owned.items():
+        if unlocked_only and entry.get("locked"):
+            continue
         card = cardlib.get_card(slug) or members.get(slug)
         if not card or typed not in card["name"].lower():
             continue
@@ -277,9 +280,10 @@ async def _held_stacks(user_id: int, typed: str = "", resolve_member=True):
 
 
 async def _stack_choices(user_id: int, typed: str, resolve_member=True,
-                         keep=None, by_copies=False, show_tier=False):
+                         keep=None, by_copies=False, show_tier=False,
+                         unlocked_only=False):
     """Every stack a user holds, one entry per star level."""
-    stacks = await _held_stacks(user_id, typed, resolve_member)
+    stacks = await _held_stacks(user_id, typed, resolve_member, unlocked_only)
     if keep:
         stacks = [s for s in stacks if keep(*s)]
     if by_copies:
@@ -299,7 +303,7 @@ async def _autocomplete_stacks(ctx: discord.AutocompleteContext):
         return []
 
 
-async def _autocomplete_owned(ctx: discord.AutocompleteContext):
+async def _autocomplete_owned(ctx: discord.AutocompleteContext, locked=None):
     try:
         owned = await asyncio.to_thread(cardlib.db_get_collection,
                                         ctx.interaction.user.id)
@@ -313,11 +317,21 @@ async def _autocomplete_owned(ctx: discord.AutocompleteContext):
 
     typed = (ctx.value or "").lower()
     names = []
-    for slug in owned:
+    for slug, entry in owned.items():
+        if locked is not None and bool(entry.get("locked")) != locked:
+            continue
         card = cardlib.get_card(slug) or members.get(slug)
         if card and typed in card["name"].lower():
             names.append(card["name"])
     return sorted(names)[:25]
+
+
+async def _autocomplete_lockable(ctx: discord.AutocompleteContext):
+    return await _autocomplete_owned(ctx, locked=False)
+
+
+async def _autocomplete_locked(ctx: discord.AutocompleteContext):
+    return await _autocomplete_owned(ctx, locked=True)
 
 
 async def _autocomplete_discardable(ctx: discord.AutocompleteContext):
@@ -325,7 +339,7 @@ async def _autocomplete_discardable(ctx: discord.AutocompleteContext):
     try:
         return await _stack_choices(
             ctx.interaction.user.id, (ctx.value or "").lower(),
-            resolve_member=False, by_copies=True,
+            resolve_member=False, by_copies=True, unlocked_only=True,
             keep=lambda card, star, count: (
                 star == 0 and bool(cardlib.discard_yield(card))))
     except Exception:
@@ -336,7 +350,7 @@ async def _autocomplete_fusable(ctx: discord.AutocompleteContext):
     try:
         stacks = await _held_stacks(ctx.interaction.user.id,
                                     (ctx.value or "").lower(),
-                                    resolve_member=False)
+                                    resolve_member=False, unlocked_only=True)
     except Exception:
         return []
 
@@ -369,7 +383,7 @@ async def _autocomplete_mergeable(ctx: discord.AutocompleteContext):
             wanted = _tier_of(card)
         return await _stack_choices(
             ctx.interaction.user.id, (ctx.value or "").lower(),
-            by_copies=True, show_tier=True,
+            by_copies=True, show_tier=True, unlocked_only=True,
             keep=lambda card, star, count: (
                 star == 0 and (not wanted or _tier_of(card) == wanted)))
     except Exception:
@@ -1480,6 +1494,9 @@ class TradeView(discord.ui.View):
                     self.proposer.id, self.target.id,
                     [line.entry() for line in self.give],
                     [line.entry() for line in self.want])
+            except cardlib.CardLocked:
+                self.state = "locked"
+                return await self._edit(interaction, "Card locked\nUse /card unlock first")
             except Exception as e:
                 self.state = "pending"
                 self._disable(False)
@@ -1536,8 +1553,11 @@ async def _do_discard(user_id: int, card: dict, count: int):
     below, per = cardlib.discard_yield(card)
     outputs = [cardlib.roll_in_tier(below) for _ in range(count * per)]
 
-    result = await asyncio.to_thread(cardlib.db_discard, user_id, card["slug"],
-                                     count, [c["slug"] for c in outputs])
+    try:
+        result = await asyncio.to_thread(cardlib.db_discard, user_id, card["slug"],
+                                         count, [c["slug"] for c in outputs])
+    except cardlib.CardLocked:
+        return _notice("Card locked\nUse /card unlock first"), None, []
     if result is None:
         return None, None, None
 
@@ -1568,8 +1588,11 @@ async def _do_discard(user_id: int, card: dict, count: int):
 async def _do_fuse(user_id: int, card: dict, from_star: int,
                    expect: dict | None = None):
     feed, per_pearls = cardlib.fusion_cost(card["tier"])
-    result = await asyncio.to_thread(cardlib.db_fuse, user_id, card["slug"],
-                                     from_star, 1, feed, per_pearls, expect)
+    try:
+        result = await asyncio.to_thread(cardlib.db_fuse, user_id, card["slug"],
+                                         from_star, 1, feed, per_pearls, expect)
+    except cardlib.CardLocked:
+        return _notice("Card locked\nUse /card unlock first"), None
     if result is None:
         return None, None
 
@@ -1648,8 +1671,11 @@ async def _do_merge(user_id: int, cards: list):
     tier = cards[0]["tier"]
     wishes = set(await asyncio.to_thread(cardlib.db_get_wishes, user_id))
     out = cardlib.roll_in_tier(tier, wishes)
-    result = await asyncio.to_thread(cardlib.db_merge, user_id,
-                                     [c["slug"] for c in cards], out["slug"])
+    try:
+        result = await asyncio.to_thread(cardlib.db_merge, user_id,
+                                         [c["slug"] for c in cards], out["slug"])
+    except cardlib.CardLocked:
+        return _notice("Card locked\nUse /card unlock first"), None
     if result is None:
         return None, None
 
@@ -1666,8 +1692,11 @@ async def _do_merge(user_id: int, cards: list):
 
 
 async def _do_merge_limited(user_id: int, cards: list):
-    result = await asyncio.to_thread(cardlib.db_merge_limited, user_id,
-                                     [c["slug"] for c in cards])
+    try:
+        result = await asyncio.to_thread(cardlib.db_merge_limited, user_id,
+                                         [c["slug"] for c in cards])
+    except cardlib.CardLocked:
+        return _notice("Card locked\nUse /card unlock first"), None, None
     if "reason" in result:
         text = ("No unminted Limited cards left" if result["reason"] == "empty"
                 else "Cards changed\nTry again")
@@ -1965,7 +1994,9 @@ class Cards(commands.Cog):
             value=("`/card list` View all cards\n"
                    "`/card view` Preview a card\n"
                    "`/card owners` View who holds a card\n"
-                   "`/card rates` View the odds"),
+                   "`/card rates` View the odds\n"
+                   "`/card lock` Protect a card\n"
+                   "`/card unlock` Remove its lock"),
             inline=False)
         embed.add_field(
             name="Wishes",
@@ -2365,6 +2396,32 @@ class Cards(commands.Cog):
                           LEADERBOARD_COLS, rows,
                           per_page=LEADERBOARD_SIZE)
 
+    async def _set_card_lock(self, ctx, name: str, locked: bool):
+        await ctx.defer(ephemeral=True)
+        card = await asyncio.to_thread(_resolve, name)
+        if not card or not await asyncio.to_thread(
+                cardlib.db_set_card_lock, ctx.author.id, card["slug"], locked):
+            return await ctx.followup.send(embed=_notice("Card isn't in your tank"))
+        state = "Locked" if locked else "Unlocked"
+        text = f"{state} **{discord.utils.escape_markdown(card['name'])}**"
+        await ctx.followup.send(embed=_notice(text))
+
+    @card.command(name="lock", description="Protect every copy of a card from being used or traded")
+    async def card_lock(
+        self, ctx: discord.ApplicationContext,
+        card: discord.Option(str, description="Card to lock",
+                             autocomplete=_autocomplete_lockable),
+    ):
+        await self._set_card_lock(ctx, card, True)
+
+    @card.command(name="unlock", description="Allow a locked card to be used or traded")
+    async def card_unlock(
+        self, ctx: discord.ApplicationContext,
+        card: discord.Option(str, description="Card to unlock",
+                             autocomplete=_autocomplete_locked),
+    ):
+        await self._set_card_lock(ctx, card, False)
+
     @card.command(
         name="fuse",
         description="Feed copies into a card for its next star")
@@ -2588,14 +2645,14 @@ class Cards(commands.Cog):
             return await ctx.followup.send(embed=_notice("Bots have no tank"),
                                            ephemeral=True)
 
-        mine = await _held_stacks(ctx.author.id)
-        theirs = await _held_stacks(member.id)
+        mine = await _held_stacks(ctx.author.id, unlocked_only=True)
+        theirs = await _held_stacks(member.id, unlocked_only=True)
         if not mine:
-            return await ctx.followup.send(embed=_notice("You have no cards"),
+            return await ctx.followup.send(embed=_notice("You have no unlocked cards"),
                                            ephemeral=True)
         if not theirs:
             return await ctx.followup.send(
-                embed=_notice(f"{discord.utils.escape_markdown(member.display_name)} has no cards"),
+                embed=_notice(f"{discord.utils.escape_markdown(member.display_name)} has no unlocked cards"),
                 ephemeral=True)
 
         view = TradeBuilderView(ctx.author, member, mine, theirs,
