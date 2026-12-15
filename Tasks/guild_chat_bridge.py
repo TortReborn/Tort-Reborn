@@ -15,7 +15,9 @@ from discord.ext import commands, tasks
 from Helpers.database import DB, apply_schema
 from Helpers.item_tooltip import ItemTooltipBridge, without_item_codes
 from Helpers.logger import ERROR, INFO, WARN, log
+from Helpers.member_roles import HONORED_FISH_ROLE, RETIRED_CHIEF_ROLE
 from Helpers.variables import (
+    DISHONORED_FISH_ROLE_ID,
     GUILD_CHAT_BRIDGE_TOKEN,
     GUILD_CHAT_BRIDGE_URL,
     TAQ_GUILD_ID,
@@ -26,7 +28,8 @@ CHANNEL_MANAGEMENT_ENABLED = True
 
 TAQ_GUILD_TAG = "TAq"
 BRIDGE_CHANNEL_NAME = "🌊｜sea-coast"
-BRIDGE_PERMISSION_ANCHOR_CHANNEL_ID = 736920151081091122  # build-discussions
+BRIDGE_CHANNEL_TOPIC = "Ingame guild chat bridge! Use Verge if you want your messages from ingame to be relayed here"
+BRIDGE_MEMBER_ROLE_ID = 729153943195877427
 BRIDGE_POSITION_ANCHOR_CHANNEL_ID = 748900470575071293  # guild-general
 BRIDGE_ROTATION_HOURS = 24
 BRIDGE_IDLE_MINUTES = 5
@@ -502,10 +505,15 @@ class GuildChatBridge(commands.Cog):
         if channel is None:
             channel = self._named_channel()
         if channel is None:
-            anchor = self._permission_anchor_channel()
+            anchor = self._position_anchor_channel()
             if anchor is None:
                 return None
-            channel = await anchor.clone(name=BRIDGE_CHANNEL_NAME, reason="Create guild chat bridge channel")
+            channel = await guild.create_text_channel(
+                BRIDGE_CHANNEL_NAME,
+                category=anchor.category,
+                topic=BRIDGE_CHANNEL_TOPIC,
+                reason="Create guild chat bridge channel",
+            )
         if CHANNEL_MANAGEMENT_ENABLED:
             if channel.name != BRIDGE_CHANNEL_NAME:
                 await channel.edit(name=BRIDGE_CHANNEL_NAME, reason="Sync guild chat bridge channel name")
@@ -513,25 +521,33 @@ class GuildChatBridge(commands.Cog):
         return channel
 
     async def _place_bridge_channel(self, channel: discord.TextChannel):
-        permission_anchor = self._permission_anchor_channel()
         position_anchor = self._position_anchor_channel()
 
         edit = {}
+        if channel.topic != BRIDGE_CHANNEL_TOPIC:
+            edit["topic"] = BRIDGE_CHANNEL_TOPIC
         if position_anchor is not None and channel.category_id != position_anchor.category_id:
             edit["category"] = position_anchor.category
-        if permission_anchor is not None:
-            anchor_overwrites = dict(permission_anchor.overwrites)
-            if channel.overwrites != anchor_overwrites:
-                edit["overwrites"] = anchor_overwrites
         if edit:
-            await channel.edit(**edit, reason="Sync guild chat bridge channel with build-discussions")
+            await channel.edit(**edit, reason="Sync guild chat bridge channel")
+
+        guild = channel.guild
+        role_visibility = [
+            (guild.get_role(BRIDGE_MEMBER_ROLE_ID), True),
+            (guild.get_role(DISHONORED_FISH_ROLE_ID), False),
+            (discord.utils.get(guild.roles, name=HONORED_FISH_ROLE), False),
+            (discord.utils.get(guild.roles, name=RETIRED_CHIEF_ROLE), False),
+        ]
+        for role, visible in role_visibility:
+            if role is None:
+                continue
+            overwrite = channel.overwrites_for(role)
+            if overwrite.view_channel != visible:
+                overwrite.view_channel = visible
+                await channel.set_permissions(role, overwrite=overwrite, reason="Sync guild chat bridge visibility")
 
         if position_anchor is not None:
             await channel.edit(position=position_anchor.position + 1, reason="Place guild chat bridge channel below guild-general")
-
-    def _permission_anchor_channel(self) -> discord.TextChannel | None:
-        channel = self.client.get_channel(BRIDGE_PERMISSION_ANCHOR_CHANNEL_ID)
-        return channel if isinstance(channel, discord.TextChannel) else None
 
     def _position_anchor_channel(self) -> discord.TextChannel | None:
         channel = self.client.get_channel(BRIDGE_POSITION_ANCHOR_CHANNEL_ID)
