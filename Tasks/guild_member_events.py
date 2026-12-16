@@ -6,8 +6,8 @@ from discord.ext import commands, tasks
 from Helpers.database import DB
 from Helpers.guild_member_events import event_embed_text
 from Helpers.leave_prompts import post_leave_prompts
-from Helpers.logger import ERROR, log
-from Helpers.variables import GUILD_LOG_CHANNEL_ID, BOT_LOG_CHANNEL_ID, is_home_guild
+from Helpers.logger import ERROR, INFO, log
+from Helpers.variables import GUILD_LOG_CHANNEL_ID, is_home_guild
 
 
 def database(operation, *args):
@@ -36,14 +36,13 @@ def pending_events(cursor):
                       UPDATE guild_member_events e SET delivery_until=now()+interval '5 minutes'
                        FROM pending p WHERE e.id=p.id
                       RETURNING e.id,e.kind,e.uuid::text,e.ign,e.actor,e.old_rank,e.new_rank,e.observed_at,
-                                e.source,e.revision,e.guild_message_id,e.log_message_id,e.actions_processed""")
+                                e.source,e.revision,e.guild_message_id,e.actions_processed""")
     fields = [column[0] for column in cursor.description]
     return sorted((dict(zip(fields, row)) for row in cursor.fetchall()), key=lambda event: event['id'])
 
 
-def save_message(cursor, event_id, destination, message_id):
-    column = 'guild_message_id' if destination == 'guild' else 'log_message_id'
-    cursor.execute(f"UPDATE guild_member_events SET {column}=%s WHERE id=%s", (message_id, event_id))
+def save_message(cursor, event_id, message_id):
+    cursor.execute("UPDATE guild_member_events SET guild_message_id=%s WHERE id=%s", (message_id, event_id))
 
 
 def acknowledge(cursor, event_id, revision):
@@ -114,40 +113,40 @@ class GuildMemberEvents(commands.Cog):
                 await asyncio.to_thread(database, clean_kick_list, event['uuid'])
                 await refresh_kick_list_message(self.client)
             await asyncio.to_thread(database, actions_processed, event['id'])
-        for destination, channel_id in [('guild', GUILD_LOG_CHANNEL_ID), ('log', BOT_LOG_CHANNEL_ID)]:
-            channel = self.client.get_channel(channel_id)
-            if channel is None or not is_home_guild(channel.guild.id):
-                await asyncio.to_thread(database, retry_event, event['id'])
-                return
-            message_id = event[f'{destination}_message_id']
-            embed = build_event_embed(event)
-            if message_id:
-                try:
-                    message = await channel.fetch_message(message_id)
-                except discord.NotFound:
-                    message = None
-                if message is not None:
-                    if destination == 'guild' and event['kind'] in ('leave', 'kick', 'departure') and message.embeds:
-                        original = message.embeds[0].copy()
-                        original.title = embed.title
-                        original.timestamp = embed.timestamp
-                        for index in reversed(range(len(original.fields))):
-                            if original.fields[index].name in ('By', 'Details'):
-                                original.remove_field(index)
-                        for field in embed.fields:
-                            original.add_field(name=field.name, value=field.value, inline=field.inline)
-                        original.set_footer(text=embed.footer.text)
-                        embed = original
-                    await message.edit(embed=embed)
-                    continue
-            if destination == 'guild' and event['kind'] in ('leave', 'kick', 'departure'):
+        channel = self.client.get_channel(GUILD_LOG_CHANNEL_ID)
+        if channel is None or not is_home_guild(channel.guild.id):
+            await asyncio.to_thread(database, retry_event, event['id'])
+            return
+        message = None
+        if event['guild_message_id']:
+            try:
+                message = await channel.fetch_message(event['guild_message_id'])
+            except discord.NotFound:
+                pass
+        embed = build_event_embed(event)
+        if message is not None:
+            if event['kind'] in ('leave', 'kick', 'departure') and message.embeds:
+                original = message.embeds[0].copy()
+                original.title = embed.title
+                original.timestamp = embed.timestamp
+                for index in reversed(range(len(original.fields))):
+                    if original.fields[index].name in ('By', 'Details'):
+                        original.remove_field(index)
+                for field in embed.fields:
+                    original.add_field(name=field.name, value=field.value, inline=field.inline)
+                original.set_footer(text=embed.footer.text)
+                embed = original
+            await message.edit(embed=embed)
+        else:
+            if event['kind'] in ('leave', 'kick', 'departure'):
                 ids = await post_leave_prompts(self.client, channel, [(event['uuid'], event['ign'], event['old_rank'])],
                                                 fallback_embed=embed, now=event['observed_at'], event=event)
                 message_id = ids[0]
             else:
                 message_id = (await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())).id
-            await asyncio.to_thread(database, save_message, event['id'], destination, message_id)
+            await asyncio.to_thread(database, save_message, event['id'], message_id)
         await asyncio.to_thread(database, acknowledge, event['id'], event['revision'])
+        log(INFO, f"Event {event['id']}: {event['kind']} {event['ign']}", context='guild_member_events')
 
 
 def setup(client):
