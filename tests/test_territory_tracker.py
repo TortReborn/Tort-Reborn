@@ -23,6 +23,9 @@ def _terr(guild_name, prefix, acquired="2026-01-01T00:00:00Z", hq=False):
     }
 
 
+OUTER = [f"Outer {n}" for n in range(tt.MIN_DEFENDER_EXTERNALS)]
+
+
 def _snapshot():
     return {
         "Alpha Plains": _terr("Guild A", "AAA"),
@@ -123,8 +126,8 @@ async def test_global_snipe_counts_links_at_takeover(monkeypatch, link_offset, h
     earlier = (capture - timedelta(days=1)).isoformat()
     monkeypatch.setattr(tt, "claims", {"Example": {"hq": "Test HQ", "connections": ["Gate", "Farm"]}})
     monkeypatch.setattr(tt, "get_connections", lambda name: ["Gate", "Farm"])
-    monkeypatch.setattr(tt, "_TERRITORY_EXTERNALS_CACHE", {"Test HQ": ["Gate", "Farm", "Hill", "Woods"]})
-    old = {name: _terr("Guild A", "AAA", earlier) for name in ("Test HQ", "Gate", "Farm", "Hill", "Woods")}
+    monkeypatch.setattr(tt, "_TERRITORY_EXTERNALS_CACHE", {"Test HQ": ["Gate", "Farm", *OUTER]})
+    old = {name: _terr("Guild A", "AAA", earlier) for name in ("Test HQ", "Gate", "Farm", *OUTER)}
     old["Test HQ"] = _terr("Guild A", "AAA", earlier, hq=True)
     new = {
         **old,
@@ -316,3 +319,21 @@ def test_taking_a_fruma_spot_is_a_snipe_only_where_the_hq_stood(hq_at, sniped):
     snipes = tt.find_recent_snipes({"Fort Tericen": change}, old, new)
 
     assert [s["territory"] for s in snipes] == (["Fort Tericen"] if sniped else [])
+
+
+@pytest.mark.parametrize("owned, sniped", [(tt.MIN_DEFENDER_EXTERNALS, True), (tt.MIN_DEFENDER_EXTERNALS - 1, False)])
+def test_a_snipe_needs_the_defender_to_hold_enough_externals(monkeypatch, owned, sniped):
+    capture = datetime.now(timezone.utc) - timedelta(minutes=1)
+    earlier = (capture - timedelta(days=1)).isoformat()
+    monkeypatch.setattr(tt, "claims", {})
+    monkeypatch.setattr(tt, "get_connections", lambda name: ["Gate"])
+    monkeypatch.setattr(tt, "_TERRITORY_EXTERNALS_CACHE", {"Test HQ": ["Gate", *OUTER]})
+    old = {name: _terr("Defender", "DEF", earlier) for name in ("Gate", *OUTER[:owned])}
+    old["Test HQ"] = _terr("Defender", "DEF", earlier, hq=True)
+    new = {**old, "Test HQ": _terr("Attacker", "ATK", capture.isoformat())}
+    change = {"old": {"owner": "Defender", "acquired": earlier},
+              "new": {"owner": "Attacker", "acquired": capture.isoformat()}}
+
+    snipes = tt.find_recent_snipes({"Test HQ": change}, old, new)
+
+    assert [s["territory"] for s in snipes] == (["Test HQ"] if sniped else [])

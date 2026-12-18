@@ -29,6 +29,7 @@ DEBUG_HQ_CONGRATS = False
 WAR_SWEEP_SECONDS = 60
 MEGA_CLAIM_HQS = {"Nomads' Refuge", "Mine Base Plains"}
 TERRITORY_CHECK_KEY = "territoriesCheckedAt"
+MIN_DEFENDER_EXTERNALS = 10
 
 # ---------- HTTP (aiohttp single session + retries) ----------
 
@@ -328,30 +329,16 @@ def _was_defenders_hq(territory: str, previous: Dict) -> bool:
     return bool((previous.get(territory) or {}).get("hq"))
 
 
-def _hq_connections_by_hq():
-    return {
-        cfg.get("hq"): cfg.get("connections", [])
-        for cfg in claims.values()
-        if cfg.get("hq")
-    }
-
-
 def _evaluate_hq_difficulty(hq_name: str, claim_holder_guild: str, data: Dict):
-    territory_externals = _load_territory_externals()
-    externals = list(territory_externals.get(hq_name, []))
-    conns_by_hq = _hq_connections_by_hq()
-    excluded = set(conns_by_hq.get(hq_name, []))
+    externals = list(_load_territory_externals().get(hq_name, []))
+    excluded = set(get_connections(hq_name))
     filtered = [t for t in externals if t not in excluded]
-    reduced = len(filtered) != len(externals)
-    total = len(filtered)
-    if total <= 1:
-        return False, total, 0, reduced
     owned = sum(
         1
         for t in filtered
         if data.get(t, {}).get("guild", {}).get("name") == claim_holder_guild
     )
-    return (owned / total) >= 0.5, total, owned, reduced
+    return owned >= MIN_DEFENDER_EXTERNALS, len(filtered), owned, len(filtered) != len(externals)
 
 
 def _claim_owner_counts(claim_cfg: Dict, data: Dict):
@@ -386,13 +373,12 @@ def _mega_claim_suppressed(data: Dict):
 
 
 def find_recent_snipes(owner_changes: dict, previous: dict, current: dict) -> list[dict]:
-    hqs = get_all_hq_territories()
     cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)
     snipes = []
     for territory, change in owner_changes.items():
         attacker = change['new']['owner']
         defender = change['old']['owner']
-        if territory not in hqs or attacker in (None, '', 'None', 'Unclaimed'):
+        if attacker in (None, '', 'None', 'Unclaimed'):
             continue
         if not _was_defenders_hq(territory, previous):
             continue
@@ -625,54 +611,51 @@ class TerritoryTracker(commands.Cog):
                 await asyncio.to_thread(sweep_pending, new_data)
 
             # Check for HQ captures and send congratulations
-            hq_territories = get_all_hq_territories()
             for terr, change in owner_changes.items():
                 old = change['old']
                 new = change['new']
 
                 # Check if this is an HQ capture by The Aquarium
-                if (terr in hq_territories and
-                    old['owner'] != 'The Aquarium' and
+                if (old['owner'] != 'The Aquarium' and
                     new['owner'] == 'The Aquarium' and
                     _was_defenders_hq(terr, old_data)):
 
                     # Find which claim this HQ belongs to
-                    claim_name, _ = _get_claim_by_hq(terr)
+                    claim_name = _get_claim_by_hq(terr)[0] or terr
 
-                    if claim_name:
-                        claim_holder_guild = old['owner']
-                        mega_suppressed = False
-                        if terr in MEGA_CLAIM_HQS:
-                            mega_suppressed = _mega_claim_suppressed(new_data)
+                    claim_holder_guild = old['owner']
+                    mega_suppressed = False
+                    if terr in MEGA_CLAIM_HQS:
+                        mega_suppressed = _mega_claim_suppressed(new_data)
 
-                        difficulty_valid = False
-                        total_externals = 0
-                        owned_externals = 0
-                        conns_reduced = False
-                        if not mega_suppressed:
-                            (difficulty_valid, total_externals, owned_externals,
-                             conns_reduced) = _evaluate_hq_difficulty(
-                                terr, claim_holder_guild, new_data
-                            )
+                    difficulty_valid = False
+                    total_externals = 0
+                    owned_externals = 0
+                    conns_reduced = False
+                    if not mega_suppressed:
+                        (difficulty_valid, total_externals, owned_externals,
+                         conns_reduced) = _evaluate_hq_difficulty(
+                            terr, claim_holder_guild, new_data
+                        )
 
-                        if not mega_suppressed and difficulty_valid:
-                            # Send congratulations message to military channel (no ping)
-                            alert_chan = self.client.get_channel(MILITARY_CHANNEL_ID)
-                            if alert_chan:
-                                congrats_msg = f"🎉 Congratulations on a successful snipe of **{claim_name}** owned by **{discord.utils.escape_markdown(old['owner'])}**!"
-                                await alert_chan.send(congrats_msg)
-                        elif DEBUG_HQ_CONGRATS:
-                            log(INFO,
-                                f"HQ Congrats Suppressed: "
-                                f"hq={terr} "
-                                f"snipe_guild={new['owner']} "
-                                f"claim_holder_guild={claim_holder_guild} "
-                                f"externals_total={total_externals} "
-                                f"externals_owned={owned_externals} "
-                                f"conns_reduced={conns_reduced} "
-                                f"mega_claim_suppressed={mega_suppressed}",
-                                context="territory_tracker"
-                            )
+                    if not mega_suppressed and difficulty_valid:
+                        # Send congratulations message to military channel (no ping)
+                        alert_chan = self.client.get_channel(MILITARY_CHANNEL_ID)
+                        if alert_chan:
+                            congrats_msg = f"🎉 Congratulations on a successful snipe of **{claim_name}** owned by **{discord.utils.escape_markdown(old['owner'])}**!"
+                            await alert_chan.send(congrats_msg)
+                    elif DEBUG_HQ_CONGRATS:
+                        log(INFO,
+                            f"HQ Congrats Suppressed: "
+                            f"hq={terr} "
+                            f"snipe_guild={new['owner']} "
+                            f"claim_holder_guild={claim_holder_guild} "
+                            f"externals_total={total_externals} "
+                            f"externals_owned={owned_externals} "
+                            f"conns_reduced={conns_reduced} "
+                            f"mega_claim_suppressed={mega_suppressed}",
+                            context="territory_tracker"
+                        )
 
                 # Determine gain vs loss
                 if new['owner'] == 'The Aquarium':
