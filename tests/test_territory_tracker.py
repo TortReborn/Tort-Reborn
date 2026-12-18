@@ -43,13 +43,15 @@ def _make_cog():
     return cog
 
 
-async def _run_tick(monkeypatch, old_data, new_data):
+async def _run_tick(monkeypatch, old_data, new_data, checks=None):
+    checks = [] if checks is None else checks
     saves = []
     patches = []
     exchanges = []
     monkeypatch.setattr(tt, "_read_territories_sync", lambda: old_data)
     monkeypatch.setattr(tt, "saveTerritoryData", lambda data: saves.append(data))
     monkeypatch.setattr(tt, "patchTerritoryData", lambda old, new: patches.append((old, new)))
+    monkeypatch.setattr(tt, "recordTerritoryCheck", lambda: checks.append(True))
     monkeypatch.setattr(
         tt, "save_territory_exchanges", lambda changes, snipes: exchanges.append((changes, snipes))
     )
@@ -73,6 +75,30 @@ async def test_identical_snapshot_skips_write(monkeypatch):
     assert saves == []
     assert patches == []
     assert exchanges == []
+
+
+@pytest.mark.asyncio
+async def test_unchanged_snapshot_still_records_that_wynncraft_was_checked(monkeypatch):
+    checks = []
+    await _run_tick(monkeypatch, _snapshot(), _snapshot(), checks)
+    assert checks == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fetch_does_not_record_a_check(monkeypatch):
+    checks = []
+    await _run_tick(monkeypatch, _snapshot(), False, checks)
+    assert checks == []
+
+
+@pytest.mark.asyncio
+async def test_written_snapshots_record_the_check_in_their_own_transaction(monkeypatch):
+    checks = []
+    new = _snapshot()
+    new["Alpha Plains"] = _terr("Guild C", "CCC")
+    await _run_tick(monkeypatch, _snapshot(), new, checks)
+    await _run_tick(monkeypatch, {}, _snapshot(), checks)
+    assert checks == []
 
 
 @pytest.mark.asyncio
@@ -205,6 +231,47 @@ def test_patch_advances_the_timestamp_the_website_etag_uses(territory_row):
 
     _, after, _ = _row(territory_row)
     assert after > before
+
+
+def _check_row(db):
+    db.cursor.execute(
+        "SELECT created_at FROM cache_entries WHERE cache_key = %s", (tt.TERRITORY_CHECK_KEY,)
+    )
+    return db.cursor.fetchone()
+
+
+def _age_rows(db):
+    db.cursor.execute("UPDATE cache_entries SET created_at = NOW() - INTERVAL '1 hour'")
+
+
+def test_saving_the_snapshot_records_the_check(territory_row):
+    assert _check_row(territory_row) is not None
+
+
+def test_patching_the_snapshot_advances_the_check(territory_row):
+    _age_rows(territory_row)
+    (before,) = _check_row(territory_row)
+    new = _snapshot()
+    new["Alpha Plains"] = _terr("Guild C", "CCC")
+
+    tt.patchTerritoryData(_snapshot(), new)
+
+    (after,) = _check_row(territory_row)
+    assert after > before
+
+
+def test_recording_a_check_leaves_the_snapshot_timestamp_alone(territory_row):
+    _age_rows(territory_row)
+    _, snapshot_before, count_before = _row(territory_row)
+    (check_before,) = _check_row(territory_row)
+
+    tt.recordTerritoryCheck()
+
+    _, snapshot_after, count_after = _row(territory_row)
+    (check_after,) = _check_row(territory_row)
+    assert snapshot_after == snapshot_before
+    assert count_after == count_before
+    assert check_after > check_before
 
 
 def test_the_corrupted_warfront_claim_is_called_wynn():

@@ -28,6 +28,7 @@ _TERRITORY_EXTERNALS_CACHE = None
 DEBUG_HQ_CONGRATS = False
 WAR_SWEEP_SECONDS = 60
 MEGA_CLAIM_HQS = {"Nomads' Refuge", "Mine Base Plains"}
+TERRITORY_CHECK_KEY = "territoriesCheckedAt"
 
 # ---------- HTTP (aiohttp single session + retries) ----------
 
@@ -84,6 +85,31 @@ def _read_territories_sync() -> dict:
         pass
     return {}
 
+def _stamp_territory_check(cursor):
+    epoch_time = datetime.datetime.fromtimestamp(0, tz=datetime.timezone.utc)
+    cursor.execute("""
+        INSERT INTO cache_entries (cache_key, data, expires_at, fetch_count)
+        VALUES (%s, '{}', %s, 1)
+        ON CONFLICT (cache_key)
+        DO UPDATE SET created_at = NOW(), expires_at = EXCLUDED.expires_at
+    """, (TERRITORY_CHECK_KEY, epoch_time))
+
+def recordTerritoryCheck():
+    try:
+        db = DB()
+        db.connect()
+        _stamp_territory_check(db.cursor)
+        db.connection.commit()
+        db.close()
+
+    except Exception as e:
+        log(ERROR, f"Failed to record territory check: {e}", context="territory_tracker")
+        if 'db' in locals():
+            try:
+                db.close()
+            except:
+                pass
+
 def saveTerritoryData(data):
     try:
         db = DB()
@@ -103,6 +129,7 @@ def saveTerritoryData(data):
                 last_error = NULL,
                 error_count = 0
         """, ('territories', json.dumps(data), epoch_time))
+        _stamp_territory_check(db.cursor)
 
         db.connection.commit()
         db.close()
@@ -131,6 +158,7 @@ def patchTerritoryData(old_data, new_data):
                 error_count = 0
             WHERE cache_key = 'territories'
         """, (json.dumps(changed), removed))
+        _stamp_territory_check(db.cursor)
 
         db.connection.commit()
         db.close()
@@ -440,6 +468,8 @@ class TerritoryTracker(commands.Cog):
                 await asyncio.to_thread(saveTerritoryData, new_data)
             elif new_data != old_data:
                 await asyncio.to_thread(patchTerritoryData, old_data, new_data)
+            else:
+                await asyncio.to_thread(recordTerritoryCheck)
 
             # tally post-update counts
             new_counts = Counter()
