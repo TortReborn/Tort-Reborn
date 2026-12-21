@@ -169,11 +169,14 @@ def _build_profile_card(player, days, author_id):
             else:
                 card_entries[f'Playtime / {player.stats_days} D'] = f'{int(player.real_pt)} hrs'
 
-        # Wars done in TAq, not the lifetime count across every guild (TAQ-208)
+        # Members show wars done in TAq (TAQ-208); everyone else, past
+        # members included, shows their lifetime total across every guild.
         if player.wars_is_private:
             card_entries['Wars'] = '&cPrivate'
-        else:
+        elif player.taq:
             card_entries['Wars'] = str(player.taq_wars)
+        else:
+            card_entries['Wars'] = str(player.wars)
 
         if player.taq and player.in_guild_for.days >= 1:
             # Timed wars - check if private
