@@ -192,7 +192,7 @@ def _pill(card, draw, x, y, w, h, short, ok, size, tick_h, space):
     draw.text((left + icon.width + space, y + h // 2), short, font=f, fill=WHITE, anchor="lm")
 
 
-def _header(draw, ch):
+def _header(card, draw, ch):
     """One line on the player name's baseline: the nickname or class, the
     class after a nickname, and the level."""
     title = ch.get("nickname") or class_name(ch)
@@ -201,7 +201,13 @@ def _header(draw, ch):
     if ch.get("nickname"):
         draw.text((X0 + draw.textlength(title, font=tf) + HEADER_GAP, BASELINE), class_name(ch),
                   font=_font(SUB_PX), fill=DIM, anchor="ls")
-    draw.text((X1, BASELINE), f"Lv {ch.get('level') or 1}", font=_font(LV_PX), fill=WHITE, anchor="rs")
+    level = ch.get("level") or 1
+    text = f"Lv {level}"
+    draw.text((X1, BASELINE), text, font=_font(LV_PX), fill=DONE if level >= MAX["combat"] else WHITE,
+              anchor="rs")
+    # A bar under the level, toward the combat cap, in the gap above the panel.
+    w = round(draw.textlength(text, font=_font(LV_PX)))
+    _bar(card, X1 - w, BASELINE + 5, w, 6, level, MAX["combat"])
 
 
 def _tile(card, draw, x, y, w, h, label, n, total):
@@ -246,13 +252,13 @@ def _right_column(card, draw, ch, target):
         return None if hidden(ch, key) else count(ch[key])
 
     # Time trials count toward completion; the level is already in the header.
-    tiles = [("Time trials", stat("timeTrials", time_trials), MAX["time_trials"]),
+    tiles = [("Quests", stat("quests", len), MAX["quests"]),
              ("Professions", stat("professions", lambda p: sum(
                  (p.get(k) or {}).get("level", 1) for k in PROFS)), MAX["prof"] * len(PROFS)),
-             ("Quests", stat("quests", len), MAX["quests"]),
              ("Discoveries", stat("discoveries"), MAX["discoveries"]),
              ("Caves", stat("caves"), MAX["caves"]),
-             ("World events", stat("worldEvents"), MAX["world_events"])]
+             ("World events", stat("worldEvents"), MAX["world_events"]),
+             ("Time trials", stat("timeTrials", time_trials), MAX["time_trials"])]
     gap, th = 14, 90
     tiles_y = PANEL_Y + panel_h + 16
     tw = (W - 2 * gap) // 3
@@ -337,7 +343,7 @@ def render_progress_card(player, ch: Dict) -> Image.Image:
     """Draw one character's progress. `player` is a PlayerStats; its
     player_data holds the profile the shared column draws from. Blocking."""
     card, draw, left_bottom = _player_column(player, CARD_H)
-    _header(draw, ch)
+    _header(card, draw, ch)
     right_bottom = _right_column(card, draw, ch, left_bottom)
     _professions(card, draw, ch, max(712, right_bottom + 24))
     return card
