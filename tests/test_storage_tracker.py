@@ -8,7 +8,6 @@ def _storage():
         "tomes": (12, 100),
         "emeralds": (4_000_000, 9_000_000),
         "aspects": (30, 200),
-        "reporter": "Tester",
         "reported_at": datetime.datetime(2026, 12, 21, 12, 0, tzinfo=datetime.timezone.utc),
     }
 
@@ -21,10 +20,10 @@ def test_embed_lists_every_resource_with_percentage():
     assert fields["Aspects"] == "30 / 200 (15%)"
 
 
-def test_embed_credits_the_reporter_and_scan_time():
+def test_embed_shows_when_the_last_scan_ran():
     fields = {field.name: field.value for field in build_storage_embed(_storage()).fields}
 
-    assert fields["Last scan"] == "<t:1797854400:R> by Tester"
+    assert fields["Last scan"] == "<t:1797854400:R>"
 
 
 def test_embed_without_a_report_says_so():
