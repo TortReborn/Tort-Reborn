@@ -282,10 +282,12 @@ class PlayerStats:
 
     def _load_taq_wars(self, db):
         """Wars done in TAq across every stint (TAQ-133, TAQ-208); 0 for a
-        player never counted in TAq. Not loaded while wars are hidden: the
-        profile shows Private, like every other hidden stat."""
+        player never counted in TAq. Only loaded for current members; the
+        profile shows everyone else their lifetime total. Not loaded while
+        wars are hidden: the profile shows Private, like every other hidden
+        stat."""
         self.taq_wars = None
-        if not self.wars_is_private:
+        if self.taq and not self.wars_is_private:
             result = taq_wars(db.cursor, self.UUID, self.wars)
             self.taq_wars = result.total if result else 0
 
