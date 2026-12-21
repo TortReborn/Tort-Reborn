@@ -4,11 +4,13 @@ the website: a queuer can only promote someone to a rank below their own.
 """
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import Tasks.promotion_queue_processor as pq_mod
+from Helpers import recruiting
 
 UUID = "065fc385-f9c1-4e7f-96b3-8674a65c509f"
 
@@ -59,3 +61,32 @@ def test_a_demotion_is_not_limited(monkeypatch):
     proc = _processor(monkeypatch, target_rank="Angler")
     asyncio.run(proc._process_entry(_entry("Starfish", "demote", "Angler"), _guild()))
     proc._do_demote.assert_awaited_once()
+
+
+def test_angler_double_promotion_applies_hammerhead_roles(monkeypatch):
+    proc = pq_mod.PromotionQueueProcessor(client=None)
+    monkeypatch.setattr(proc, "_lookup_queuer_rank", lambda _id: "Sailfish")
+    monkeypatch.setattr(proc, "_lookup_member_data", lambda _uuid: (2, "Angler"))
+    update_rank = MagicMock()
+    monkeypatch.setattr(proc, "_update_rank_in_db", update_rank)
+    monkeypatch.setattr(recruiting, "credit_piranha_promotion", AsyncMock())
+
+    rank_roles = pq_mod.discord_ranks
+    names = {name for rank in ("Angler", "Swordfish", "Hammerhead") for name in rank_roles[rank]["roles"]}
+    roles = {name: SimpleNamespace(name=name) for name in names}
+    member = SimpleNamespace(
+        id=2,
+        roles=[roles[name] for name in rank_roles["Angler"]["roles"]],
+        add_roles=AsyncMock(),
+        remove_roles=AsyncMock(),
+        edit=AsyncMock(),
+    )
+    guild = SimpleNamespace(roles=list(roles.values()), get_member=lambda _: member)
+    asyncio.run(proc._process_entry(_entry("Hammerhead", current_rank="Angler"), guild))
+
+    assert member.add_roles.await_args.args == tuple(roles[name] for name in rank_roles["Hammerhead"]["roles"])
+    assert sorted(role.name for role in member.remove_roles.await_args.args) == sorted(
+        role.name for role in member.roles
+    )
+    member.edit.assert_awaited_once_with(nick="Hammerhead Target")
+    update_rank.assert_called_once_with(2, "Hammerhead")
