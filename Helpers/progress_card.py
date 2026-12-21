@@ -206,8 +206,10 @@ def _header(card, draw, ch):
     draw.text((X1, BASELINE), text, font=_font(LV_PX), fill=DONE if level >= MAX["combat"] else WHITE,
               anchor="rs")
     # A bar under the level, toward the combat cap, in the gap above the panel.
-    w = round(draw.textlength(text, font=_font(LV_PX)))
-    _bar(card, X1 - w, BASELINE + 5, w, 6, level, MAX["combat"])
+    # At the cap the green level says it alone.
+    if level < MAX["combat"]:
+        w = round(draw.textlength(text, font=_font(LV_PX)))
+        _bar(card, X1 - w, BASELINE + 5, w, 6, level, MAX["combat"])
 
 
 def _tile(card, draw, x, y, w, h, label, n, total):
