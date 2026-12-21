@@ -25,11 +25,11 @@ DIM = readable("#8ea3cc")
 TRACK = (255, 255, 255, 34)
 TILE = (0, 0, 0, 60)
 
-# Ceilings, read 2026-12-08 off a 100% character (contentCompletion 1295, tied
+# Ceilings, read 2026-12-20 off a 100% character (contentCompletion 1315, tied
 # at the top of the playerContent leaderboard). Raise them when Wynncraft adds
 # content.
-MAX = dict(content=1295, combat=121, prof=132, quests=304, discoveries=674,
-           caves=201, world_events=70)
+MAX = dict(content=1315, combat=121, prof=132, quests=305, discoveries=674,
+           caves=201, world_events=70, time_trials=19)
 RAIDS = [("Nest of the Grootslangs", "NOTG"), ("Orphion's Nexus of Light", "NOL"),
          ("The Canyon Colossus", "TCC"), ("The Nameless Anomaly", "TNA"),
          ("The Wartorn Palace", "WTP")]
@@ -139,6 +139,11 @@ def character_label(ch: Dict) -> str:
     return f"{name} · Lv {ch.get('level') or 1} · {done}"
 
 
+def time_trials(tt: Dict) -> int:
+    """Distinct time trials finished; the API's `total` may count runs."""
+    return len(tt.get("list") or {})
+
+
 def is_complete(ch: Dict) -> bool:
     return completion(ch) >= MAX["content"]
 
@@ -240,7 +245,8 @@ def _right_column(card, draw, ch, target):
     def stat(key, count=lambda v: v):
         return None if hidden(ch, key) else count(ch[key])
 
-    tiles = [("Combat", ch.get("level") or 1, MAX["combat"]),
+    # Time trials count toward completion; the level is already in the header.
+    tiles = [("Time trials", stat("timeTrials", time_trials), MAX["time_trials"]),
              ("Professions", stat("professions", lambda p: sum(
                  (p.get(k) or {}).get("level", 1) for k in PROFS)), MAX["prof"] * len(PROFS)),
              ("Quests", stat("quests", len), MAX["quests"]),

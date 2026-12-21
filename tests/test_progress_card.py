@@ -14,7 +14,7 @@ def _char(**kw):
     base = {"type": "ARCHER", "reskin": None, "nickname": None, "level": 106,
             "contentCompletion": 400, "quests": [], "discoveries": 0, "caves": 0,
             "worldEvents": 0, "professions": {}, "raids": {"list": {}},
-            "dungeons": {"list": {}}}
+            "dungeons": {"list": {}}, "timeTrials": {"total": 0, "list": {}}}
     base.update(kw)
     return base
 
@@ -30,10 +30,16 @@ def test_characters_sort_most_complete_first():
     assert [cid for cid, _ in pc.sorted_characters(CHARS)] == ["b", "c", "a"]
 
 
+def test_time_trials_count_distinct_trials():
+    tt = {"total": 40, "list": {"Citadel Sweep": {"medals": 1}, "Hyloch Hustle": {"medals": 3}}}
+    assert pc.time_trials(tt) == 2
+    assert pc.time_trials({"total": 0, "list": None}) == 0
+
+
 def test_reskins_show_only_their_own_name():
     assert pc.class_name(CHARS["b"]) == "Dark Wizard"
     assert pc.class_name(CHARS["a"]) == "Archer"
-    assert pc.character_label(CHARS["b"]) == "UFO (Dark Wizard) · Lv 121 · 69%"
+    assert pc.character_label(CHARS["b"]) == "UFO (Dark Wizard) · Lv 121 · 68%"
 
 
 def test_longest_header_fits_one_line():
