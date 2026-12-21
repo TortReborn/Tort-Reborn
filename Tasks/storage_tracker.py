@@ -21,7 +21,7 @@ def _fetch_storage_sync() -> dict | None:
     try:
         db.cursor.execute(
             "SELECT tomes_current, tomes_max, emeralds_current, emeralds_max, "
-            "aspects_current, aspects_max, reporter_name, reported_at "
+            "aspects_current, aspects_max, reported_at "
             "FROM guild_storage_state"
         )
         row = db.cursor.fetchone()
@@ -33,8 +33,7 @@ def _fetch_storage_sync() -> dict | None:
         "tomes": (row[0], row[1]),
         "emeralds": (row[2], row[3]),
         "aspects": (row[4], row[5]),
-        "reporter": row[6],
-        "reported_at": row[7],
+        "reported_at": row[6],
     }
 
 
@@ -75,7 +74,7 @@ def build_storage_embed(storage: dict | None) -> discord.Embed:
         embed.add_field(name=label, value=f"{current:,} / {maximum:,} ({percent:.0f}%)", inline=False)
 
     stamp = int(storage["reported_at"].timestamp())
-    embed.add_field(name="Last scan", value=f"<t:{stamp}:R> by {storage['reporter']}", inline=False)
+    embed.add_field(name="Last scan", value=f"<t:{stamp}:R>", inline=False)
     return embed
 
 
