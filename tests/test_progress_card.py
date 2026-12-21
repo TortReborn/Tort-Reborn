@@ -46,7 +46,7 @@ def test_longest_header_fits_one_line():
     draw = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     title = draw.textlength("8" * pc.NICK_MAX, font=pc._font(pc.TITLE_PX))
     sub = draw.textlength("Dark Wizard", font=pc._font(pc.SUB_PX))
-    lv = draw.textlength("Lv 121", font=pc._font(pc.LV_PX))
+    lv = pc.LV_PILL_W   # the level sits in a fixed-width tile
     assert title + pc.HEADER_GAP + sub + pc.HEADER_GAP + lv <= pc.W
 
 

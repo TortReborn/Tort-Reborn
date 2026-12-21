@@ -84,12 +84,16 @@ def _font(size: int):
     return _canvas._font(GAME, size)
 
 
+# The level's tile: wide enough for the highest level, the same on every card.
+LV_PAD, LV_PILL_TOP, LV_PILL_GAP = 16, 34, 10
+LV_PILL_W = round(_font(LV_PX).getlength(f"Lv {MAX['combat']}")) + 2 * LV_PAD
+
+
 def _title_px() -> int:
     probe = _font(100)
     widest = max(probe.getlength(c) for c in string.ascii_letters + string.digits + "_") / 100
     sub_w = max(_font(SUB_PX).getlength(n) for n in list(RESKIN.values()) + CLASSES)
-    lv_w = _font(LV_PX).getlength(f"Lv {MAX['combat']}")
-    return int((W - lv_w - sub_w - 2 * HEADER_GAP) / (NICK_MAX * widest))
+    return int((W - LV_PILL_W - sub_w - 2 * HEADER_GAP) / (NICK_MAX * widest))
 
 
 TITLE_PX = _title_px()
@@ -201,15 +205,21 @@ def _header(card, draw, ch):
     if ch.get("nickname"):
         draw.text((X0 + draw.textlength(title, font=tf) + HEADER_GAP, BASELINE), class_name(ch),
                   font=_font(SUB_PX), fill=DIM, anchor="ls")
-    level = ch.get("level") or 1
-    text = f"Lv {level}"
-    draw.text((X1, BASELINE), text, font=_font(LV_PX), fill=DONE if level >= MAX["combat"] else WHITE,
-              anchor="rs")
-    # A bar under the level, toward the combat cap, in the gap above the panel.
-    # At the cap the green level says it alone.
-    if level < MAX["combat"]:
-        w = round(draw.textlength(text, font=_font(LV_PX)))
-        _bar(card, X1 - w, BASELINE + 5, w, 6, level, MAX["combat"])
+    _level_pill(card, draw, ch.get("level") or 1)
+
+
+def _level_pill(card, draw, level):
+    """The level in a tile of fixed width, ending above the completion panel.
+    Below the cap a bar under it shows the way to 121; at the cap the green
+    level says it alone."""
+    x0, y0, y1 = X1 - LV_PILL_W, LV_PILL_TOP, PANEL_Y - LV_PILL_GAP
+    _rect(card, (x0, y0, X1, y1), TILE)
+    done = level >= MAX["combat"]
+    cx = (x0 + X1) // 2
+    text_y = (y0 + y1) // 2 if done else y0 + 21
+    draw.text((cx, text_y), f"Lv {level}", font=_font(LV_PX), fill=DONE if done else WHITE, anchor="mm")
+    if not done:
+        _bar(card, x0 + LV_PAD, y1 - 12, LV_PILL_W - 2 * LV_PAD, 6, level, MAX["combat"])
 
 
 def _tile(card, draw, x, y, w, h, label, n, total):
