@@ -25,11 +25,11 @@ DIM = readable("#8ea3cc")
 TRACK = (255, 255, 255, 34)
 TILE = (0, 0, 0, 60)
 
-# Ceilings, read 2026-12-08 off a 100% character (contentCompletion 1295, tied
+# Ceilings, read 2026-12-20 off a 100% character (contentCompletion 1315, tied
 # at the top of the playerContent leaderboard). Raise them when Wynncraft adds
 # content.
-MAX = dict(content=1295, combat=121, prof=132, quests=304, discoveries=674,
-           caves=201, world_events=70)
+MAX = dict(content=1315, combat=121, prof=132, quests=305, discoveries=674,
+           caves=201, world_events=70, time_trials=19)
 RAIDS = [("Nest of the Grootslangs", "NOTG"), ("Orphion's Nexus of Light", "NOL"),
          ("The Canyon Colossus", "TCC"), ("The Nameless Anomaly", "TNA"),
          ("The Wartorn Palace", "WTP")]
@@ -84,12 +84,16 @@ def _font(size: int):
     return _canvas._font(GAME, size)
 
 
+# The level's tile: wide enough for the highest level, the same on every card.
+LV_PAD, LV_PILL_TOP, LV_PILL_GAP = 16, 34, 10
+LV_PILL_W = round(_font(LV_PX).getlength(f"Lv {MAX['combat']}")) + 2 * LV_PAD
+
+
 def _title_px() -> int:
     probe = _font(100)
     widest = max(probe.getlength(c) for c in string.ascii_letters + string.digits + "_") / 100
     sub_w = max(_font(SUB_PX).getlength(n) for n in list(RESKIN.values()) + CLASSES)
-    lv_w = _font(LV_PX).getlength(f"Lv {MAX['combat']}")
-    return int((W - lv_w - sub_w - 2 * HEADER_GAP) / (NICK_MAX * widest))
+    return int((W - LV_PILL_W - sub_w - 2 * HEADER_GAP) / (NICK_MAX * widest))
 
 
 TITLE_PX = _title_px()
@@ -137,6 +141,11 @@ def character_label(ch: Dict) -> str:
         name = f"{ch['nickname']} ({name})"
     done = PRIVATE if hidden(ch, "contentCompletion") else f"{percent(completion(ch), MAX['content'])}%"
     return f"{name} · Lv {ch.get('level') or 1} · {done}"
+
+
+def time_trials(tt: Dict) -> int:
+    """Distinct time trials finished; the API's `total` may count runs."""
+    return len(tt.get("list") or {})
 
 
 def is_complete(ch: Dict) -> bool:
@@ -187,7 +196,7 @@ def _pill(card, draw, x, y, w, h, short, ok, size, tick_h, space):
     draw.text((left + icon.width + space, y + h // 2), short, font=f, fill=WHITE, anchor="lm")
 
 
-def _header(draw, ch):
+def _header(card, draw, ch):
     """One line on the player name's baseline: the nickname or class, the
     class after a nickname, and the level."""
     title = ch.get("nickname") or class_name(ch)
@@ -196,7 +205,21 @@ def _header(draw, ch):
     if ch.get("nickname"):
         draw.text((X0 + draw.textlength(title, font=tf) + HEADER_GAP, BASELINE), class_name(ch),
                   font=_font(SUB_PX), fill=DIM, anchor="ls")
-    draw.text((X1, BASELINE), f"Lv {ch.get('level') or 1}", font=_font(LV_PX), fill=WHITE, anchor="rs")
+    _level_pill(card, draw, ch.get("level") or 1)
+
+
+def _level_pill(card, draw, level):
+    """The level in a tile of fixed width, ending above the completion panel.
+    Below the cap a bar under it shows the way to 121; at the cap the green
+    level says it alone."""
+    x0, y0, y1 = X1 - LV_PILL_W, LV_PILL_TOP, PANEL_Y - LV_PILL_GAP
+    _rect(card, (x0, y0, X1, y1), TILE)
+    done = level >= MAX["combat"]
+    cx = (x0 + X1) // 2
+    text_y = (y0 + y1) // 2 if done else y0 + 21
+    draw.text((cx, text_y), f"Lv {level}", font=_font(LV_PX), fill=DONE if done else WHITE, anchor="mm")
+    if not done:
+        _bar(card, x0 + LV_PAD, y1 - 12, LV_PILL_W - 2 * LV_PAD, 6, level, MAX["combat"])
 
 
 def _tile(card, draw, x, y, w, h, label, n, total):
@@ -240,13 +263,14 @@ def _right_column(card, draw, ch, target):
     def stat(key, count=lambda v: v):
         return None if hidden(ch, key) else count(ch[key])
 
-    tiles = [("Combat", ch.get("level") or 1, MAX["combat"]),
+    # Time trials count toward completion; the level is already in the header.
+    tiles = [("Quests", stat("quests", len), MAX["quests"]),
              ("Professions", stat("professions", lambda p: sum(
                  (p.get(k) or {}).get("level", 1) for k in PROFS)), MAX["prof"] * len(PROFS)),
-             ("Quests", stat("quests", len), MAX["quests"]),
              ("Discoveries", stat("discoveries"), MAX["discoveries"]),
              ("Caves", stat("caves"), MAX["caves"]),
-             ("World events", stat("worldEvents"), MAX["world_events"])]
+             ("World events", stat("worldEvents"), MAX["world_events"]),
+             ("Time trials", stat("timeTrials", time_trials), MAX["time_trials"])]
     gap, th = 14, 90
     tiles_y = PANEL_Y + panel_h + 16
     tw = (W - 2 * gap) // 3
@@ -331,7 +355,7 @@ def render_progress_card(player, ch: Dict) -> Image.Image:
     """Draw one character's progress. `player` is a PlayerStats; its
     player_data holds the profile the shared column draws from. Blocking."""
     card, draw, left_bottom = _player_column(player, CARD_H)
-    _header(draw, ch)
+    _header(card, draw, ch)
     right_bottom = _right_column(card, draw, ch, left_bottom)
     _professions(card, draw, ch, max(712, right_bottom + 24))
     return card

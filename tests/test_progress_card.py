@@ -14,7 +14,7 @@ def _char(**kw):
     base = {"type": "ARCHER", "reskin": None, "nickname": None, "level": 106,
             "contentCompletion": 400, "quests": [], "discoveries": 0, "caves": 0,
             "worldEvents": 0, "professions": {}, "raids": {"list": {}},
-            "dungeons": {"list": {}}}
+            "dungeons": {"list": {}}, "timeTrials": {"total": 0, "list": {}}}
     base.update(kw)
     return base
 
@@ -30,17 +30,23 @@ def test_characters_sort_most_complete_first():
     assert [cid for cid, _ in pc.sorted_characters(CHARS)] == ["b", "c", "a"]
 
 
+def test_time_trials_count_distinct_trials():
+    tt = {"total": 40, "list": {"Citadel Sweep": {"medals": 1}, "Hyloch Hustle": {"medals": 3}}}
+    assert pc.time_trials(tt) == 2
+    assert pc.time_trials({"total": 0, "list": None}) == 0
+
+
 def test_reskins_show_only_their_own_name():
     assert pc.class_name(CHARS["b"]) == "Dark Wizard"
     assert pc.class_name(CHARS["a"]) == "Archer"
-    assert pc.character_label(CHARS["b"]) == "UFO (Dark Wizard) · Lv 121 · 69%"
+    assert pc.character_label(CHARS["b"]) == "UFO (Dark Wizard) · Lv 121 · 68%"
 
 
 def test_longest_header_fits_one_line():
     draw = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     title = draw.textlength("8" * pc.NICK_MAX, font=pc._font(pc.TITLE_PX))
     sub = draw.textlength("Dark Wizard", font=pc._font(pc.SUB_PX))
-    lv = draw.textlength("Lv 121", font=pc._font(pc.LV_PX))
+    lv = pc.LV_PILL_W   # the level sits in a fixed-width tile
     assert title + pc.HEADER_GAP + sub + pc.HEADER_GAP + lv <= pc.W
 
 
