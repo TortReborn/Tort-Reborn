@@ -577,6 +577,7 @@ class UpdateMemberData(commands.Cog):
         self.cold_start = True
         self.request_times = deque()
         self._semaphore = asyncio.Semaphore(5)
+        self._registering = asyncio.Lock()
 
     def _load_from_cache(self, key, default):
         try:
@@ -1050,7 +1051,15 @@ class UpdateMemberData(commands.Cog):
         log(INFO, f"ENDING LOOP — {end.strftime('%Y-%m-%d %H:%M:%S')} UTC", context="update_member_data")
 
     async def _auto_register_joined_member(self, uuid: str, ign: str):
-        """Check if a joined member has a pending accepted application and auto-register them."""
+        """Check if a joined member has a pending accepted application and auto-register them.
+
+        The roster sweep, the guild event loop and accepting an application all
+        call this, often within seconds of one join. One at a time, so the later
+        caller sees the member already registered instead of welcoming them again."""
+        async with self._registering:
+            await self._register_if_pending(uuid, ign)
+
+    async def _register_if_pending(self, uuid: str, ign: str):
 
         def _check_pending_app(uuid_str):
             """The accepted guild application behind this uuid whose applicant
