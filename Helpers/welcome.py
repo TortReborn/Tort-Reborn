@@ -95,16 +95,17 @@ async def render_template(content: dict, member: dict[str, str]) -> list[Rendere
     ]
 
 
-async def send_rendered(destination: discord.abc.Messageable, rendered: list[RenderedMessage], member_id: int):
+async def send_rendered(destination: discord.abc.Messageable, rendered: list[RenderedMessage], member_id: int, nonce: str):
     """Send in order. Only the member can be pinged, whatever the text says."""
     mentions = discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(member_id)])
-    for r in rendered:
+    for i, r in enumerate(rendered):
+        once = {"nonce": f"{nonce}{i}", "enforce_nonce": True}
         if r.box:
-            await destination.send(view=r.view, files=r.fresh_files(), allowed_mentions=mentions)
+            await destination.send(view=r.view, files=r.fresh_files(), allowed_mentions=mentions, **once)
         else:
             await destination.send(
                 content=r.content, embeds=r.embeds, files=r.fresh_files(),
-                view=r.view, allowed_mentions=mentions,
+                view=r.view, allowed_mentions=mentions, **once,
             )
 
 
@@ -170,12 +171,18 @@ def _fallback_dm(member: discord.Member) -> str | None:
 
 # ---- Sending ----
 
+# The nonce is fixed per member, so Discord drops a second welcome sent within a
+# few minutes of the first, whichever path or bot process sent it.
+def _nonce(kind: str, member: discord.Member) -> str:
+    return f"{kind}{member.id}-"
+
+
 async def send_welcome_post(channel: discord.abc.Messageable, member: discord.Member, ign: str):
     rendered = await _render_published(TEMPLATE_WELCOME_POST, member, ign)
     if rendered is None:
-        await channel.send(embed=_fallback_post(member))
+        await channel.send(embed=_fallback_post(member), nonce=f"{_nonce('wp', member)}0", enforce_nonce=True)
         return
-    await send_rendered(channel, rendered, member.id)
+    await send_rendered(channel, rendered, member.id, _nonce("wp", member))
 
 
 async def send_welcome_dm(member: discord.Member, ign: str):
@@ -186,9 +193,10 @@ async def send_welcome_dm(member: discord.Member, ign: str):
             text = _fallback_dm(member)
             if text is None:
                 return
-            await member.send(text, allowed_mentions=discord.AllowedMentions.none())
+            await member.send(text, allowed_mentions=discord.AllowedMentions.none(),
+                              nonce=f"{_nonce('wd', member)}0", enforce_nonce=True)
         else:
-            await send_rendered(member, rendered, member.id)
+            await send_rendered(member, rendered, member.id, _nonce("wd", member))
         log(INFO, f"Sent welcome DM to {member.name}", context="welcome")
     except discord.Forbidden:
         log(WARN, f"Could not DM {member.name} (DMs disabled or bot blocked)", context="welcome")

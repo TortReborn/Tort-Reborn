@@ -18,6 +18,7 @@ from Helpers.storage import warm_background_cache
 from Helpers.variables import PROFILE, IS_TEST_PROFILE, ERROR_CHANNEL_ID, PUBLIC_COMMANDS, ERROR_PING_USER_ID
 from Helpers.logger import log, SYSTEM, SUCCESS, ERROR, WARN
 from Helpers import logger
+from Helpers import send_nonce
 from Helpers import telemetry
 from Commands.generate import ApplicationButtonView
 from Commands.tickets import TicketCloseView, TicketOpenView
@@ -52,6 +53,7 @@ intents.typing = False
 intents.members = True
 intents.message_content = True
 
+send_nonce.install()
 client = discord.Bot(intents=intents, allowed_mentions=DEFAULT_MENTIONS)
 logger.init(client)
 
