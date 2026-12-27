@@ -533,6 +533,15 @@ def test_fusion_never_passes_the_ceiling(card_db):
     assert cardlib.db_fuse(USER, "bob", 4, 1, 3, 15) is None
 
 
+def test_discard_only_marks_cards_never_held_at_any_star_as_new(card_db):
+    give(card_db, USER, "a", 1)
+    give(card_db, USER, "starred", 1, stars=1)
+    result = cardlib.db_discard(USER, "a", 1, ["starred", "fresh", "fresh"])
+    assert result["new"] == {"fresh"}
+    assert held(card_db, USER, "starred") == {0: 1, 1: 1}
+    assert held(card_db, USER, "fresh") == {0: 2}
+
+
 def test_merge_swaps_two_plain_cards_for_one(card_db):
     give(card_db, USER, "a", 1)
     give(card_db, USER, "b", 1)

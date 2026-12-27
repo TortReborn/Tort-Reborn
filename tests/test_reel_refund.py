@@ -335,6 +335,27 @@ def test_pull_spend_card_and_pearls_commit_together(pull_db):
         assert cursor.fetchone() == (1,)
 
 
+@pytest.mark.parametrize("levels, expected", [
+    ({0: 2}, 3),
+    ({1: 1}, cardlib.copies_for(CARD["tier"], 1) + 1),
+    ({0: 1, 2: 1}, cardlib.copies_for(CARD["tier"], 2) + 2),
+])
+def test_pull_counts_the_copies_behind_starred_cards(pull_db, levels, expected):
+    _seed_pull_wallet(pull_db)
+    with pull_db.cursor() as cursor:
+        for stars, count in levels.items():
+            cursor.execute(
+                'INSERT INTO card_collection ("user", card, stars, count) '
+                'VALUES (%s, %s, %s, %s)', (OWNER, CARD["slug"], stars, count))
+    pull_db.commit()
+    result = cardlib.db_complete_reels(OWNER, cardlib.ReelPlan([CARD], []))
+    assert result["count"] == expected
+
+
+def test_a_first_limited_card_counts_as_one():
+    assert cardlib.copies_behind(MEMBER, {0: 1}) == 1
+
+
 def test_failed_card_grant_rolls_back_the_reel(pull_db):
     _seed_pull_wallet(pull_db)
     with pytest.raises(Exception):

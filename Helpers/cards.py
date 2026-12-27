@@ -465,6 +465,12 @@ def copies_for(tier: str, star: int) -> int:
     return 1 + star * FUSION_COPIES[tier]
 
 
+def copies_behind(card: dict, levels: dict) -> int:
+    """Every copy a holding stands for, counting those fused into its stars."""
+    return sum(count * (copies_for(card["tier"], star) if star else 1)
+               for star, count in levels.items())
+
+
 def tier_max_stars(card: dict | None) -> int:
     """How far this card can be fused. Member cards cannot be fused at all."""
     if not card or card.get("member"):
@@ -840,10 +846,14 @@ def db_complete_reels(user_id: int, plan: ReelPlan) -> ReelGrant | None:
             db.cursor,
             'INSERT INTO card_collection ("user", card, stars, count) VALUES %s '
             'ON CONFLICT ("user", card, stars) '
-            'DO UPDATE SET count = card_collection.count + EXCLUDED.count '
-            'RETURNING card, count',
+            'DO UPDATE SET count = card_collection.count + EXCLUDED.count',
             [(user_id, slug, 0, amount) for slug, amount in sorted(amounts.items())])
-        copies = dict(db.cursor.fetchall())
+        last = plan.cards[-1]
+        db.cursor.execute(
+            'SELECT stars, count FROM card_collection '
+            'WHERE "user" = %s AND card = %s AND count > 0',
+            (user_id, last["slug"]))
+        copies = copies_behind(last, dict(db.cursor.fetchall()))
         # Bait reels are spent before banked ones, so they cover the first cards.
         bait = min(wallet[2], count)
         execute_values(
@@ -854,9 +864,8 @@ def db_complete_reels(user_id: int, plan: ReelPlan) -> ReelGrant | None:
               pull_value(c), i < bait, list(plan.wishes))
              for i, c in enumerate(plan.cards)])
         db.connection.commit()
-        last = plan.cards[-1]
         return {"total": wallet[0], "pearls": wallet[1],
-                "count": copies[last["slug"]], "gained": pull_value(last)}
+                "count": copies, "gained": pull_value(last)}
     except Exception:
         db.connection.rollback()
         raise
@@ -1377,17 +1386,18 @@ def db_discard(user_id: int, slug: str, count: int, outputs: list) -> dict | Non
         added = {}
         for out in outputs:
             added[out] = added.get(out, 0) + 1
-        new = set()
+        db.cursor.execute(
+            'SELECT card FROM card_collection '
+            'WHERE "user" = %s AND card = ANY(%s) AND count > 0',
+            (user_id, list(added)))
+        new = set(added) - {r[0] for r in db.cursor.fetchall()}
         for out, n in added.items():
             db.cursor.execute(
                 'INSERT INTO card_collection ("user", card, stars, count) '
                 'VALUES (%s, %s, 0, %s) '
                 'ON CONFLICT ("user", card, stars) '
-                'DO UPDATE SET count = card_collection.count + %s '
-                'RETURNING count',
+                'DO UPDATE SET count = card_collection.count + %s',
                 (user_id, out, n, n))
-            if db.cursor.fetchone()[0] == n:
-                new.add(out)
         db.cursor.execute(
             'DELETE FROM card_collection WHERE "user" = %s AND count <= 0',
             (user_id,))
