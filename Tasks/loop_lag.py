@@ -9,13 +9,18 @@ the hypothesis that commands queue behind blocking work in the background tasks.
 Individual excursions over the threshold are emitted as they happen; everything
 else is folded into a once-a-minute summary, which keeps this at roughly 1,400
 lines a day rather than 86,000.
+
+The same cog starts Helpers/stall_watch.py, which records what caused each stall,
+and Helpers/discord_timing.py, which times replies to Discord.
 """
 
+import asyncio
 import time
 
 from discord.ext import commands, tasks
 
-from Helpers import telemetry
+from Helpers import discord_timing, telemetry
+from Helpers.stall_watch import StallWatch
 
 INTERVAL_S = 1.0
 LAG_THRESHOLD_MS = 250.0
@@ -37,10 +42,12 @@ class LoopLag(commands.Cog):
         self._last = None
         self._samples = []
         self._window_started = time.perf_counter()
+        self._watch = StallWatch()
         self.loop_lag.start()
 
     def cog_unload(self):
         self.loop_lag.cancel()
+        self._watch.stop()
 
     @tasks.loop(seconds=INTERVAL_S)
     async def loop_lag(self):
@@ -73,7 +80,10 @@ class LoopLag(commands.Cog):
 
     @loop_lag.before_loop
     async def before_loop_lag(self):
+        if telemetry.enabled():
+            self._watch.start(asyncio.get_running_loop())
         await self.client.wait_until_ready()
+        discord_timing.install(self.client)
 
 
 def setup(client):
