@@ -13,6 +13,9 @@ from discord import Embed
 
 from Helpers.mentions import DEFAULT_MENTIONS, error_report_mentions, fence_safe
 from Helpers.classes import Guild
+from Helpers.interaction_errors import (
+    describe_options, handle_expected_command_error, handle_expected_view_error,
+)
 from Helpers.database import get_last_online, set_last_online
 from Helpers.storage import warm_background_cache
 from Helpers.variables import PROFILE, IS_TEST_PROFILE, ERROR_CHANNEL_ID, PUBLIC_COMMANDS, ERROR_PING_USER_ID
@@ -235,18 +238,10 @@ async def on_application_command_error(
     if isinstance(error, WrongCardChannel):
         return
 
-    options = ''
-    if ctx.selected_options:
-        for opt in ctx.selected_options:
-            options += f' {opt["name"]}:{fence_safe(opt["value"])}'
-
-    # A 10062 on defer/respond means the 3-second ack window was missed (event
-    # loop lag, reconnect). Nothing in the command is at fault and the user
-    # just retries, so a log line beats a paged traceback.
-    cause = error.__cause__ if isinstance(error, discord.ApplicationCommandInvokeError) else error
-    if isinstance(cause, discord.NotFound) and cause.code == 10062:
-        log(WARN, f'/{ctx.command.qualified_name}{options} by {ctx.author}: interaction expired before the bot answered', context='commands')
+    if await handle_expected_command_error(ctx, error):
         return
+
+    options = describe_options(ctx.selected_options)
 
     # Keep the tail: the exception line and the innermost frames live there,
     # and the first 1500 chars are just py-cord's dispatch plumbing.
@@ -285,6 +280,12 @@ async def on_application_command_error(
             )
     except discord.HTTPException:
         pass  # Interaction expired or already responded
+
+
+@client.event
+async def on_view_error(error: Exception, item: discord.ui.Item, interaction: discord.Interaction):
+    if not handle_expected_view_error(error, item, interaction):
+        await discord.Client.on_view_error(client, error, item, interaction)
 
 
 # =============================================================================

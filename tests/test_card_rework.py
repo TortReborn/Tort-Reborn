@@ -1101,6 +1101,11 @@ def buttons(view):
 
 
 @pytest.mark.asyncio
+async def test_the_builder_keeps_the_librarys_own_view_refresh():
+    assert cmd.TradeBuilderView._refresh is cmd.discord.ui.View._refresh
+
+
+@pytest.mark.asyncio
 async def test_a_single_copy_goes_straight_into_the_offer():
     view = builder()
     reply = Reply(["c:1"])
