@@ -1,3 +1,4 @@
+import asyncio
 import datetime
 import json
 import aiohttp
@@ -6,6 +7,27 @@ from discord.ext import tasks, commands
 
 from Helpers.logger import log, INFO, ERROR
 from Helpers.database import DB
+
+
+def _save_guild_colors(guilds):
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute("""
+            INSERT INTO cache_entries (cache_key, data, expires_at, fetch_count)
+            VALUES (%s, %s, %s, 1)
+            ON CONFLICT (cache_key)
+            DO UPDATE SET
+                data = EXCLUDED.data,
+                created_at = NOW(),
+                expires_at = EXCLUDED.expires_at,
+                fetch_count = cache_entries.fetch_count + 1,
+                last_error = NULL,
+                error_count = 0
+        """, ('guildColors', json.dumps(guilds), datetime.datetime.fromtimestamp(0, tz=datetime.timezone.utc)))
+        db.connection.commit()
+    finally:
+        db.close()
 
 
 class CacheGuildColors(commands.Cog):
@@ -30,27 +52,7 @@ class CacheGuildColors(commands.Cog):
                         return
                     guilds = await resp.json()
 
-            # Store in database cache
-            db = DB()
-            db.connect()
-
-            epoch_time = datetime.datetime.fromtimestamp(0, tz=datetime.timezone.utc)
-
-            db.cursor.execute("""
-                INSERT INTO cache_entries (cache_key, data, expires_at, fetch_count)
-                VALUES (%s, %s, %s, 1)
-                ON CONFLICT (cache_key)
-                DO UPDATE SET
-                    data = EXCLUDED.data,
-                    created_at = NOW(),
-                    expires_at = EXCLUDED.expires_at,
-                    fetch_count = cache_entries.fetch_count + 1,
-                    last_error = NULL,
-                    error_count = 0
-            """, ('guildColors', json.dumps(guilds), epoch_time))
-
-            db.connection.commit()
-            db.close()
+            await asyncio.to_thread(_save_guild_colors, guilds)
 
             log(INFO, f"Updated cache with {len(guilds)} guilds", context="cache_guild_colors")
 

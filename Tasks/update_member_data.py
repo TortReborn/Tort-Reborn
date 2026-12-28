@@ -12,6 +12,7 @@ from discord.ext import tasks, commands
 from discord.commands import slash_command
 from discord import default_permissions
 from PIL import Image, ImageDraw, ImageFont
+from psycopg2.extras import execute_values
 
 # ensure prints flush immediately
 if hasattr(sys.stdout, "reconfigure"):
@@ -121,6 +122,82 @@ def _db_connect_with_retry(max_attempts: int = 3, backoff_first: float = 0.5):
             delay *= 2
             attempt += 1
     raise last
+
+
+def _daily_snapshot_count_sync(day):
+    db = _db_connect_with_retry()
+    try:
+        db.cursor.execute("SELECT COUNT(*) FROM player_activity WHERE snapshot_date = %s", (day,))
+        return db.cursor.fetchone()[0]
+    finally:
+        db.close()
+
+
+def _write_daily_snapshot_sync(members, target_date):
+    """Write one player_activity row per member and return how many were written."""
+    db = _db_connect_with_retry()
+    try:
+        db.cursor.execute(
+            """SELECT dl.uuid::text, COALESCE(s.shells, 0),
+                      COALESCE(ur.uncollected_raids, 0) + COALESCE(ur.collected_raids, 0)
+                 FROM discord_links dl
+                 LEFT JOIN shells s ON dl.discord_id = s.user
+                 LEFT JOIN uncollected_raids ur ON dl.uuid = ur.uuid
+                WHERE dl.uuid = ANY(%s::uuid[])""",
+            ([m['uuid'] for m in members],),
+        )
+        totals = {uuid: (shells, raids) for uuid, shells, raids in db.cursor.fetchall()}
+
+        rows = {}
+        for member in members:
+            uuid = member['uuid']
+            playtime, contributed, wars = member['playtime'], member['contributed'], member['wars']
+
+            # Carry forward previous snapshot values for private/failed API responses
+            # to avoid writing 0 which corrupts baseline calculations
+            if playtime is None or wars is None or contributed is None:
+                prev = previous_reading(db.cursor, uuid)
+                if prev:
+                    playtime = prev[0] if playtime is None else playtime
+                    contributed = prev[1] if contributed is None else contributed
+                    wars = prev[2] if wars is None else wars
+
+            shells, raids = totals.get(uuid, (0, 0))
+            # wars stays NULL when private with nothing to carry forward:
+            # a 0 is a lifetime count and every delta would credit it (TAQ-134).
+            rows[uuid] = (uuid, playtime or 0, contributed or 0, wars, raids, shells, target_date)
+
+        if rows:
+            execute_values(db.cursor, """
+                INSERT INTO player_activity (uuid, playtime, contributed, wars, raids, shells, snapshot_date)
+                VALUES %s
+                ON CONFLICT (uuid, snapshot_date)
+                DO UPDATE SET
+                    playtime = EXCLUDED.playtime,
+                    contributed = EXCLUDED.contributed,
+                    wars = EXCLUDED.wars,
+                    raids = EXCLUDED.raids,
+                    shells = EXCLUDED.shells
+            """, list(rows.values()), page_size=len(rows))
+        db.connection.commit()
+        return len(rows)
+    finally:
+        db.close()
+
+
+def _write_hourly_snapshot_sync(snapshot_at):
+    """Copy the cached guild data into the hourly table and return the member count."""
+    db = _db_connect_with_retry()
+    try:
+        members = get_current_guild_data_with_db(db).get('members', [])
+        if members:
+            write_hourly_activity_snapshot_with_db(db, members, snapshot_at)
+            prune_hourly_activity_snapshots_with_db(db)
+            db.connection.commit()
+        return len(members)
+    finally:
+        db.close()
+
 
 def _refresh_playtime_daily_sync():
     """Re-derive playtime_daily right after the snapshot that feeds it.
@@ -823,7 +900,7 @@ class UpdateMemberData(commands.Cog):
             return
         curr_map = {m['uuid']: {'name': m['name'], 'rank': m.get('rank')} for m in guild.all_members}
         self.previous_members = curr_map
-        self._save_to_cache("memberList", curr_map)
+        await asyncio.to_thread(self._save_to_cache, "memberList", curr_map)
 
         # 3b: Sync renames. The guild API name is authoritative; discord_links.ign
         # is only ever written at link time and otherwise goes stale forever,
@@ -1035,7 +1112,7 @@ class UpdateMemberData(commands.Cog):
 
         # --- 12: Persist (unchanged, but now includes carry-forward) ---
         self.previous_data = new_data
-        self._save_to_cache("previousMemberData", new_data)
+        await asyncio.to_thread(self._save_to_cache, "previousMemberData", new_data)
         self.cold_start = False
 
         # Build pf_map ONLY from fresh results for the current snapshot write
@@ -1228,7 +1305,7 @@ class UpdateMemberData(commands.Cog):
 
         log(INFO, f"Running snapshot for date: {target_date}", context="update_member_data")
 
-        guild = Guild("The Aquarium", "WYNN_LOOP_TOKEN")
+        guild = await asyncio.to_thread(Guild, "The Aquarium", "WYNN_LOOP_TOKEN")
         snap = {'time': int(time.time()), 'members': []}
 
         total_members = len(guild.all_members)
@@ -1255,37 +1332,6 @@ class UpdateMemberData(commands.Cog):
                     failed_members.append(m)
                     continue
 
-                # Short-lived checkout scoped to this member's reads only. It is
-                # opened after the external API fetch above and closed before the
-                # next iteration's fetch (and before any retry sleep), so no pool
-                # slot is held across an API call or a retry sleep.
-                db = DB()
-                db.connect()
-                try:
-                    # shells
-                    db.cursor.execute(
-                        "SELECT COALESCE(s.shells, 0) "
-                        "FROM discord_links dl "
-                        "LEFT JOIN shells s ON dl.discord_id = s.user "
-                        "WHERE dl.uuid = %s",
-                        (uuid,)
-                    )
-                    row = db.cursor.fetchone()
-                    sh = row[0] if row else 0
-
-                    # raids
-                    db.cursor.execute(
-                        "SELECT COALESCE(ur.uncollected_raids, 0) + COALESCE(ur.collected_raids, 0) "
-                        "FROM discord_links dl "
-                        "LEFT JOIN uncollected_raids ur ON dl.uuid = ur.uuid "
-                        "WHERE dl.uuid = %s",
-                        (uuid,)
-                    )
-                    row = db.cursor.fetchone()
-                    rd = row[0] if row else 0
-                finally:
-                    db.close()
-
                 snap['members'].append({
                     'name': username,
                     'uuid': uuid,
@@ -1293,8 +1339,6 @@ class UpdateMemberData(commands.Cog):
                     'playtime': pf.get('playtime'),
                     'contributed': contrib_map.get(uuid),
                     'wars': pf.get('globalData', {}).get('wars'),
-                    'shells': sh,
-                    'raids': rd
                 })
 
             # If no failures or we've exhausted retries, break
@@ -1314,51 +1358,8 @@ class UpdateMemberData(commands.Cog):
         failed_fetches = len(failed_members) if failed_members else 0
 
         # 3: write to player_activity database table (uses UPSERT for deduplication).
-        # Own checkout for the whole write transaction: per-member carry-forward
-        # reads + UPSERTs + a single commit. No API fetches or sleeps happen here,
-        # so the slot is held only for DB work.
-        db = DB()
-        db.connect()
         try:
-            db_rows_written = 0
-            for member in snap['members']:
-                uuid = member.get('uuid')
-                playtime = member.get('playtime')
-                contributed = member.get('contributed')
-                wars = member.get('wars')
-                raids = member.get('raids') or 0
-                shells = member.get('shells') or 0
-
-                # Carry forward previous snapshot values for private/failed API responses
-                # to avoid writing 0 which corrupts baseline calculations
-                if uuid and (playtime is None or wars is None or contributed is None):
-                    prev = previous_reading(db.cursor, uuid)
-                    if prev:
-                        if playtime is None:
-                            playtime = prev[0]
-                        if contributed is None:
-                            contributed = prev[1]
-                        if wars is None:
-                            wars = prev[2]
-
-                playtime = playtime or 0
-                contributed = contributed or 0
-                # wars stays NULL when private with nothing to carry forward:
-                # a 0 is a lifetime count and every delta would credit it (TAQ-134).
-                if uuid:
-                    db.cursor.execute("""
-                        INSERT INTO player_activity (uuid, playtime, contributed, wars, raids, shells, snapshot_date)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (uuid, snapshot_date)
-                        DO UPDATE SET
-                            playtime = EXCLUDED.playtime,
-                            contributed = EXCLUDED.contributed,
-                            wars = EXCLUDED.wars,
-                            raids = EXCLUDED.raids,
-                            shells = EXCLUDED.shells
-                    """, (uuid, playtime, contributed, wars, raids, shells, target_date))
-                    db_rows_written += 1
-            db.connection.commit()
+            db_rows_written = await asyncio.to_thread(_write_daily_snapshot_sync, snap['members'], target_date)
             private_profiles = sum(1 for m in snap['members'] if m.get('playtime') is None)
             log(INFO, f"Snapshot written to DB ({db_rows_written} rows, {failed_fetches} failed API, {private_profiles} private profiles)", context="update_member_data")
             return (True, db_rows_written, total_members, failed_fetches, private_profiles)
@@ -1366,8 +1367,6 @@ class UpdateMemberData(commands.Cog):
             log(ERROR, f"Failed to write to DB: {e}", context="update_member_data")
             traceback.print_exc()
             return (False, 0, total_members, failed_fetches, 0)
-        finally:
-            db.close()
 
     @tasks.loop(time=dtime(hour=0, minute=1, tzinfo=timezone.utc))
     async def daily_activity_snapshot(self):
@@ -1376,14 +1375,7 @@ class UpdateMemberData(commands.Cog):
         # --- Guard: ensure only one snapshot per UTC day (check database) ---
         today_utc = datetime.datetime.now(timezone.utc).date()
         try:
-            db_check = DB()
-            db_check.connect()
-            db_check.cursor.execute("""
-                SELECT COUNT(*) FROM player_activity
-                WHERE snapshot_date = %s
-            """, (today_utc,))
-            existing_count = db_check.cursor.fetchone()[0]
-            db_check.close()
+            existing_count = await asyncio.to_thread(_daily_snapshot_count_sync, today_utc)
             if existing_count > 0:
                 log(INFO, f"Daily snapshot already exists for today ({existing_count} rows); skipping.", context="update_member_data")
                 return
@@ -1401,22 +1393,15 @@ class UpdateMemberData(commands.Cog):
     @tasks.loop(minutes=60)
     async def hourly_activity_snapshot(self):
         snapshot_at = datetime.datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        db = DB(); db.connect()
         try:
-            guild_data = get_current_guild_data_with_db(db)
-            members = guild_data.get('members', [])
-            if not members:
+            count = await asyncio.to_thread(_write_hourly_snapshot_sync, snapshot_at)
+            if not count:
                 log(WARN, "Hourly activity snapshot: no cached guild data, skipping", context="update_member_data")
                 return
-            write_hourly_activity_snapshot_with_db(db, members, snapshot_at)
-            prune_hourly_activity_snapshots_with_db(db)
-            db.connection.commit()
-            log(INFO, f"Hourly activity snapshot written ({len(members)} members) for {snapshot_at.isoformat()}", context="update_member_data")
+            log(INFO, f"Hourly activity snapshot written ({count} members) for {snapshot_at.isoformat()}", context="update_member_data")
         except Exception as e:
             log(ERROR, f"Hourly activity snapshot failed: {e}", context="update_member_data")
             traceback.print_exc()
-        finally:
-            db.close()
 
     @slash_command(name="force_snapshot", description="Force retry the daily activity snapshot (admin only)", guild_ids=ALL_GUILD_IDS)
     @default_permissions(administrator=True)
@@ -1431,14 +1416,7 @@ class UpdateMemberData(commands.Cog):
 
         # Check current state before running
         try:
-            db_check = DB()
-            db_check.connect()
-            db_check.cursor.execute("""
-                SELECT COUNT(*) FROM player_activity
-                WHERE snapshot_date = %s
-            """, (today_utc,))
-            existing_count = db_check.cursor.fetchone()[0]
-            db_check.close()
+            existing_count = await asyncio.to_thread(_daily_snapshot_count_sync, today_utc)
         except Exception:
             existing_count = 0
 
@@ -1453,14 +1431,7 @@ class UpdateMemberData(commands.Cog):
 
         # Check new state after running
         try:
-            db_check = DB()
-            db_check.connect()
-            db_check.cursor.execute("""
-                SELECT COUNT(*) FROM player_activity
-                WHERE snapshot_date = %s
-            """, (today_utc,))
-            new_count = db_check.cursor.fetchone()[0]
-            db_check.close()
+            new_count = await asyncio.to_thread(_daily_snapshot_count_sync, today_utc)
         except Exception:
             new_count = written
 

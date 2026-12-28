@@ -11,6 +11,7 @@ from typing import ClassVar
 import psycopg2
 import psycopg2.pool
 from psycopg2 import OperationalError, extensions
+from psycopg2.extras import execute_values
 
 from Helpers import telemetry
 from Helpers.logger import ERROR, WARN, log
@@ -653,18 +654,21 @@ HOURLY_RETENTION_DAYS = 35
 
 
 def write_hourly_activity_snapshot_with_db(db: 'DB', members: list[dict], snapshot_at: datetime.datetime):
-    for m in members:
-        uuid = m.get('uuid')
-        if not uuid:
-            continue
-        db.cursor.execute("""
-            INSERT INTO player_activity_hourly (uuid, snapshot_at, playtime, contributed, wars)
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT (uuid, snapshot_at) DO UPDATE SET
-                playtime    = EXCLUDED.playtime,
-                contributed = EXCLUDED.contributed,
-                wars        = EXCLUDED.wars
-        """, (uuid, snapshot_at, m.get('playtime'), m.get('contributed'), m.get('wars')))
+    # Keyed by uuid: one statement cannot upsert the same row twice.
+    rows = {
+        m['uuid']: (m['uuid'], snapshot_at, m.get('playtime'), m.get('contributed'), m.get('wars'))
+        for m in members if m.get('uuid')
+    }
+    if not rows:
+        return
+    execute_values(db.cursor, """
+        INSERT INTO player_activity_hourly (uuid, snapshot_at, playtime, contributed, wars)
+        VALUES %s
+        ON CONFLICT (uuid, snapshot_at) DO UPDATE SET
+            playtime    = EXCLUDED.playtime,
+            contributed = EXCLUDED.contributed,
+            wars        = EXCLUDED.wars
+    """, list(rows.values()), page_size=len(rows))
 
 
 def prune_hourly_activity_snapshots_with_db(db: 'DB', retention_days: int = HOURLY_RETENTION_DAYS):
