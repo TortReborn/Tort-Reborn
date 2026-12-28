@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
-from Helpers.guild_member_events import reconcile_members, event_embed_text, queue_snapshot_changes
+from Helpers.guild_member_events import (
+    event_embed_text, expired_overrides, queue_snapshot_changes, reconcile_members, snapshot_members,
+)
 
 UUID = '00000000-0000-0000-0000-000000000001'
 NOW = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
@@ -124,3 +126,18 @@ def test_a_rank_change_without_an_override_still_creates_a_poll_event():
     queue_snapshot_changes(cursor, previous, [member('strategist')], NOW)
     inserted = [call.args[1] for call in cursor.execute.call_args_list if 'INSERT INTO guild_member_events' in call.args[0]]
     assert inserted == [('rank', UUID, 'Member', 'CAPTAIN', 'STRATEGIST', NOW)]
+
+
+def test_a_report_the_api_never_confirms_is_dropped():
+    event = {**override(), 'ign': 'Stranger', 'joined_at': None}
+    for age, dropped in ((timedelta(minutes=30), []), (timedelta(hours=2), [event])):
+        _, matches = reconcile_members([], [event], NOW + age)
+        assert expired_overrides([event], matches, NOW + age) == dropped
+
+
+def test_dropping_an_unconfirmed_report_takes_the_stranger_off_the_roster():
+    cursor = Mock()
+    cursor.fetchone.return_value = (True,)
+    cursor.fetchall.side_effect = [[(UUID, 'Stranger', True, 'strategist', None, NOW, NOW, None)], []]
+    assert snapshot_members(cursor, [], NOW + timedelta(hours=3)) == []
+    assert any('WHERE uuid=ANY' in call.args[0] and call.args[1] == ([UUID],) for call in cursor.execute.call_args_list)
