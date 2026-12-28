@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import discord
@@ -6,7 +7,29 @@ from discord.ext import commands
 from Helpers.app_expiry import expire_if_never_joined
 from Helpers.database import DB
 from Helpers.embed_updater import update_web_poll_embed
-from Helpers.variables import CLOSED_CATEGORY_NAME, is_home_guild
+from Helpers.variables import CLOSED_CATEGORY_NAME, INVITED_CATEGORY_NAME, is_home_guild
+
+INVITED_STATUS = ":green_circle: Invited"
+
+
+def reopen_accepted_ticket(channel_id):
+    """Clear the closed state of an accepted application. Without this the ticket
+    counts as closed while sitting in Invited, so auto-close never moves it back.
+    Returns whether a ticket was reopened."""
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute(
+            """UPDATE applications SET closed_at = NULL, poll_status = %s
+                WHERE channel_id = %s AND status = 'accepted'
+                  AND closed_at IS NOT NULL AND transcribed_at IS NULL""",
+            (INVITED_STATUS, channel_id),
+        )
+        reopened = db.cursor.rowcount > 0
+        db.connection.commit()
+        return reopened
+    finally:
+        db.close()
 
 
 class OnGuildChannelUpdate(commands.Cog):
@@ -25,6 +48,12 @@ class OnGuildChannelUpdate(commands.Cog):
             after_cat and after_cat.name == CLOSED_CATEGORY_NAME
             and (not before_cat or before_cat.name != CLOSED_CATEGORY_NAME)
         )
+
+        if (before_cat and before_cat.name == CLOSED_CATEGORY_NAME
+                and after_cat and after_cat.name == INVITED_CATEGORY_NAME):
+            if await asyncio.to_thread(reopen_accepted_ticket, after.id):
+                await update_web_poll_embed(self.client, after.id, INVITED_STATUS, 0x3ED63E)
+            return
 
         if not moved_to_closed:
             return
@@ -74,6 +103,11 @@ class OnGuildChannelUpdate(commands.Cog):
             except Exception:
                 pass
 
+        # The rename can wait on a rate limit, long enough for the ticket to be reopened.
+        current = self.client.get_channel(after.id)
+        current_cat = getattr(current, 'category', None)
+        if current_cat and current_cat.name != CLOSED_CATEGORY_NAME:
+            return
         await update_web_poll_embed(self.client, after.id, ":red_circle: Closed", 0xD93232)
 
     @commands.Cog.listener()
