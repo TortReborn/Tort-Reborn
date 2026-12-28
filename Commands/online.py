@@ -1,5 +1,6 @@
 # online.py
 
+import asyncio
 import time
 import os
 from io import BytesIO
@@ -71,7 +72,7 @@ class Online(commands.Cog):
         await ctx.defer()
 
         try:
-            guild_data = Guild(guild)
+            guild_data = await asyncio.to_thread(Guild, guild)
         except Exception:
             embed = discord.Embed(
                 title=':no_entry: Something went wrong',
@@ -81,6 +82,10 @@ class Online(commands.Cog):
             await ctx.followup.send(embed=embed, ephemeral=True)
             return
 
+        buffer = await asyncio.to_thread(self._draw_card, guild_data)
+        await ctx.followup.send(file=discord.File(buffer, f'online_{int(time.time())}.png'))
+
+    def _draw_card(self, guild_data: Guild) -> BytesIO:
         # ---------- API data only ----------
         members_raw = guild_data.all_members
 
@@ -316,10 +321,10 @@ class Online(commands.Cog):
         final_img.paste(final_background, (0, 0))
         final_img.paste(img, (0, 0), img)
 
-        with BytesIO() as buffer:
-            final_img.save(buffer, format="PNG")
-            buffer.seek(0)
-            await ctx.followup.send(file=discord.File(buffer, f'online_{int(time.time())}.png'))
+        buffer = BytesIO()
+        final_img.save(buffer, format="PNG")
+        buffer.seek(0)
+        return buffer
 
     @commands.Cog.listener()
     async def on_ready(self):

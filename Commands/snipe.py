@@ -179,8 +179,8 @@ def _resolve_uuid_db(db, ign: str) -> str | None:
     return None
 
 
-async def _resolve_identity(db, ign: str) -> tuple[str, str | None]:
-    """Resolve an input IGN to (display ign, uuid or None).
+def _resolve_identity(db, ign: str) -> tuple[str, str | None]:
+    """Resolve an input IGN to (display ign, uuid or None). Blocking.
 
     The uuid comes from discord_links, falling back to the Mojang/Wynncraft
     lookup for names not linked (e.g. ex-members); both may fail. The display
@@ -189,7 +189,7 @@ async def _resolve_identity(db, ign: str) -> tuple[str, str | None]:
     """
     uuid = _resolve_uuid_db(db, ign)
     if uuid is None:
-        looked_up = await asyncio.to_thread(getPlayerUUID, ign)
+        looked_up = getPlayerUUID(ign)
         if looked_up:
             uuid = looked_up[1]
     if uuid is not None:
@@ -240,6 +240,14 @@ def _make_paginator(book: list) -> pages.Paginator:
     p.add_button(pages.PaginatorButton("first", emoji="<:first_arrows:1198703152204103760>", style=discord.ButtonStyle.blurple))
     p.add_button(pages.PaginatorButton("last",  emoji="<:last_arrows:1198703153726627880>",  style=discord.ButtonStyle.blurple))
     return p
+
+
+def _card_file(filename: str, draw, *args, **kwargs) -> discord.File:
+    """Draw a single card and wrap it as an attachment. Blocking."""
+    buf = BytesIO()
+    draw(*args, **kwargs).save(buf, format='PNG')
+    buf.seek(0)
+    return discord.File(buf, filename=filename)
 
 
 def _pages_from_cards(cards: list, prefix: str) -> list:
@@ -1305,7 +1313,7 @@ class SnipeTracker(commands.Cog):
             ts = int(time.time())
 
         # Resolve season + dry flag
-        season = season if season is not None else _get_current_season()
+        season = season if season is not None else await asyncio.to_thread(_get_current_season)
         dry    = is_dry(hq, conns)
 
         # Build confirmation embed
@@ -1336,24 +1344,27 @@ class SnipeTracker(commands.Cog):
             return
 
         # Write snipe and participants to DB
-        db = DB()
-        db.connect()
-        try:
-            db.cursor.execute(
-                'INSERT INTO snipe_logs (hq, difficulty, sniped_at, guild_tag, conns, logged_by, season) '
-                'VALUES (%s, %s, to_timestamp(%s), %s, %s, %s, %s) RETURNING id',
-                (hq, difficulty, ts, guild.upper(), conns, ctx.author.id, season)
-            )
-            snipe_id = db.cursor.fetchone()[0]
-            for ign, role in pairs:
-                ign = current_names.get(ign.casefold(), ign)
+        def save():
+            db = DB()
+            db.connect()
+            try:
                 db.cursor.execute(
-                    'INSERT INTO snipe_participants (snipe_id, ign, uuid, role) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING',
-                    (snipe_id, ign, uuid_by_name.get(ign.casefold()), role)
+                    'INSERT INTO snipe_logs (hq, difficulty, sniped_at, guild_tag, conns, logged_by, season) '
+                    'VALUES (%s, %s, to_timestamp(%s), %s, %s, %s, %s) RETURNING id',
+                    (hq, difficulty, ts, guild.upper(), conns, ctx.author.id, season)
                 )
-            db.connection.commit()
-        finally:
-            db.close()
+                snipe_id = db.cursor.fetchone()[0]
+                for ign, role in pairs:
+                    ign = current_names.get(ign.casefold(), ign)
+                    db.cursor.execute(
+                        'INSERT INTO snipe_participants (snipe_id, ign, uuid, role) VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING',
+                        (snipe_id, ign, uuid_by_name.get(ign.casefold()), role)
+                    )
+                db.connection.commit()
+            finally:
+                db.close()
+
+        await asyncio.to_thread(save)
 
         # Send success embed
         success_embed = discord.Embed(
@@ -1401,139 +1412,156 @@ class SnipeTracker(commands.Cog):
     ):
         await ctx.defer()
 
-        db = DB()
-        db.connect()
-        try:
-            # Resolve player identity (uuid + latest display name)
-            ign, uuid = await _resolve_identity(db, ign)
-            pc, pc_params = _player_filter(uuid, ign)
-            key_sql, key_params, key_match = _player_key_parts(uuid, ign)
+        def fetch(ign):
+            db = DB()
+            db.connect()
+            try:
+                # Resolve player identity (uuid + latest display name)
+                ign, uuid = _resolve_identity(db, ign)
+                pc, pc_params = _player_filter(uuid, ign)
+                key_sql, key_params, key_match = _player_key_parts(uuid, ign)
 
-            # Total snipes + rank by count
-            db.cursor.execute(
-                f'SELECT total, rank FROM ('
-                f'  SELECT {key_sql} AS player_key, COUNT(*) AS total,'
-                f'    RANK() OVER (ORDER BY COUNT(*) DESC) AS rank'
-                f'  FROM snipe_participants sp GROUP BY 1'
-                f') ranked WHERE player_key = %s', key_params + [key_match]
-            )
-            rank_total_row = db.cursor.fetchone()
-            total_snipes   = rank_total_row[0] if rank_total_row else 0
-            rank_total     = rank_total_row[1] if rank_total_row else None
+                # Total snipes + rank by count
+                db.cursor.execute(
+                    f'SELECT total, rank FROM ('
+                    f'  SELECT {key_sql} AS player_key, COUNT(*) AS total,'
+                    f'    RANK() OVER (ORDER BY COUNT(*) DESC) AS rank'
+                    f'  FROM snipe_participants sp GROUP BY 1'
+                    f') ranked WHERE player_key = %s', key_params + [key_match]
+                )
+                rank_total_row = db.cursor.fetchone()
+                total_snipes   = rank_total_row[0] if rank_total_row else 0
+                rank_total     = rank_total_row[1] if rank_total_row else None
 
-            # Personal best difficulty + difficulty rank
-            db.cursor.execute(
-                f'SELECT hq, best_diff, rank FROM ('
-                f'  SELECT {key_sql} AS player_key,'
-                f'    MAX(sl.difficulty) AS best_diff,'
-                f'    (array_agg(sl.hq ORDER BY sl.difficulty DESC, sl.id DESC))[1] AS hq,'
-                f'    RANK() OVER (ORDER BY MAX(sl.difficulty) DESC) AS rank'
-                f'  FROM snipe_logs sl JOIN snipe_participants sp ON sp.snipe_id = sl.id GROUP BY 1'
-                f') ranked WHERE player_key = %s', key_params + [key_match]
-            )
-            pb_row    = db.cursor.fetchone()
-            rank_diff = pb_row[2] if pb_row else None
+                # Personal best difficulty + difficulty rank
+                db.cursor.execute(
+                    f'SELECT hq, best_diff, rank FROM ('
+                    f'  SELECT {key_sql} AS player_key,'
+                    f'    MAX(sl.difficulty) AS best_diff,'
+                    f'    (array_agg(sl.hq ORDER BY sl.difficulty DESC, sl.id DESC))[1] AS hq,'
+                    f'    RANK() OVER (ORDER BY MAX(sl.difficulty) DESC) AS rank'
+                    f'  FROM snipe_logs sl JOIN snipe_participants sp ON sp.snipe_id = sl.id GROUP BY 1'
+                    f') ranked WHERE player_key = %s', key_params + [key_match]
+                )
+                pb_row    = db.cursor.fetchone()
+                rank_diff = pb_row[2] if pb_row else None
 
-            # Zero-connection snipes
-            db.cursor.execute(
-                f'SELECT COUNT(*) FROM snipe_logs sl JOIN snipe_participants sp ON sp.snipe_id = sl.id'
-                f' WHERE {pc} AND sl.conns = 0', pc_params
-            )
-            zero_conn_count = db.cursor.fetchone()[0]
+                # Zero-connection snipes
+                db.cursor.execute(
+                    f'SELECT COUNT(*) FROM snipe_logs sl JOIN snipe_participants sp ON sp.snipe_id = sl.id'
+                    f' WHERE {pc} AND sl.conns = 0', pc_params
+                )
+                zero_conn_count = db.cursor.fetchone()[0]
 
-            # Dry snipe count
-            db.cursor.execute(
-                f'SELECT sl.hq, sl.conns FROM snipe_logs sl'
-                f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
-            )
-            dry_snipes = sum(
-                1 for hq_abbr, c in db.cursor.fetchall()
-                if is_dry(hq_abbr, c)
+                # Dry snipe count
+                db.cursor.execute(
+                    f'SELECT sl.hq, sl.conns FROM snipe_logs sl'
+                    f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
+                )
+                dry_snipes = sum(
+                    1 for hq_abbr, c in db.cursor.fetchall()
+                    if is_dry(hq_abbr, c)
+                )
+
+                # First and latest snipe timestamps
+                db.cursor.execute(
+                    f'SELECT MIN(sl.sniped_at), MAX(sl.sniped_at) FROM snipe_logs sl'
+                    f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
+                )
+                time_row     = db.cursor.fetchone()
+                first_snipe  = time_row[0] if time_row else None
+                latest_snipe = time_row[1] if time_row else None
+
+                # Unique guilds and HQs sniped
+                db.cursor.execute(
+                    f'SELECT COUNT(DISTINCT sl.guild_tag), COUNT(DISTINCT sl.hq) FROM snipe_logs sl'
+                    f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
+                )
+                uniq_row      = db.cursor.fetchone()
+                unique_guilds = uniq_row[0] if uniq_row else 0
+                unique_hqs    = uniq_row[1] if uniq_row else 0
+
+                # Most snipes in a single day
+                db.cursor.execute(
+                    f'SELECT MAX(daily_count) FROM ('
+                    f'  SELECT COUNT(*) AS daily_count FROM snipe_logs sl'
+                    f'  JOIN snipe_participants sp ON sp.snipe_id = sl.id'
+                    f'  WHERE {pc} GROUP BY DATE(sl.sniped_at)'
+                    f') daily', pc_params
+                )
+                most_in_day = db.cursor.fetchone()[0] or 0
+
+                # Top 3 most sniped guilds
+                db.cursor.execute(
+                    f'SELECT sl.guild_tag, COUNT(*) AS n FROM snipe_logs sl'
+                    f' JOIN snipe_participants sp ON sp.snipe_id = sl.id'
+                    f' WHERE {pc} GROUP BY sl.guild_tag ORDER BY n DESC LIMIT 3', pc_params
+                )
+                top_guilds = db.cursor.fetchall()
+
+                # All sniped HQs by frequency
+                db.cursor.execute(
+                    f'SELECT sl.hq, COUNT(*) AS n FROM snipe_logs sl'
+                    f' JOIN snipe_participants sp ON sp.snipe_id = sl.id'
+                    f' WHERE {pc} GROUP BY sl.hq ORDER BY n DESC', pc_params
+                )
+                hq_rows = db.cursor.fetchall()
+
+                # Top teammates by shared snipe count, keyed by teammate identity
+                # (self excluded by identity, not name, so renames never leak in)
+                tm_key, tm_key_params, tm_match = _player_key_parts(uuid, ign, alias='other_sp')
+                db.cursor.execute(
+                    f'SELECT (array_agg(other_sp.ign ORDER BY other_sp.snipe_id DESC))[1] AS tm_ign,'
+                    f' COUNT(*) AS shared FROM snipe_participants other_sp'
+                    f' WHERE other_sp.snipe_id IN ('
+                    f'   SELECT sp.snipe_id FROM snipe_participants sp WHERE {pc}'
+                    f' ) AND {tm_key} != %s'
+                    f' GROUP BY {tm_key} ORDER BY shared DESC LIMIT 6',
+                    pc_params + tm_key_params + [tm_match] + tm_key_params
+                )
+                teammate_rows = db.cursor.fetchall()
+
+                # Most played role + count (all-time)
+                db.cursor.execute(
+                    f'SELECT role, COUNT(*) FROM snipe_participants sp WHERE {pc}'
+                    f' GROUP BY role ORDER BY COUNT(*) DESC LIMIT 1', pc_params
+                )
+                role_row = db.cursor.fetchone()
+                top_role = f'{role_row[0]} ({role_row[1]})' if role_row else None
+
+                # Number of distinct seasons with at least one snipe
+                db.cursor.execute(
+                    f'SELECT COUNT(DISTINCT sl.season) FROM snipe_logs sl'
+                    f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
+                )
+                seasons_active = db.cursor.fetchone()[0] or 0
+
+                # Compute daily snipe streaks
+                db.cursor.execute(
+                    f"SELECT DISTINCT DATE(sl.sniped_at AT TIME ZONE 'UTC') FROM snipe_logs sl"
+                    f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
+                )
+                snipe_dates          = [row[0] for row in db.cursor.fetchall()]
+                streak_best, streak_cur = _compute_streaks(snipe_dates)
+
+            finally:
+                db.close()
+
+            return (
+                ign, total_snipes, rank_total, rank_diff, pb_row,
+                dry_snipes, zero_conn_count, most_in_day,
+                unique_hqs, unique_guilds, first_snipe, latest_snipe,
+                top_guilds, hq_rows, teammate_rows,
+                top_role, streak_best, streak_cur, seasons_active,
             )
 
-            # First and latest snipe timestamps
-            db.cursor.execute(
-                f'SELECT MIN(sl.sniped_at), MAX(sl.sniped_at) FROM snipe_logs sl'
-                f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
-            )
-            time_row     = db.cursor.fetchone()
-            first_snipe  = time_row[0] if time_row else None
-            latest_snipe = time_row[1] if time_row else None
-
-            # Unique guilds and HQs sniped
-            db.cursor.execute(
-                f'SELECT COUNT(DISTINCT sl.guild_tag), COUNT(DISTINCT sl.hq) FROM snipe_logs sl'
-                f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
-            )
-            uniq_row      = db.cursor.fetchone()
-            unique_guilds = uniq_row[0] if uniq_row else 0
-            unique_hqs    = uniq_row[1] if uniq_row else 0
-
-            # Most snipes in a single day
-            db.cursor.execute(
-                f'SELECT MAX(daily_count) FROM ('
-                f'  SELECT COUNT(*) AS daily_count FROM snipe_logs sl'
-                f'  JOIN snipe_participants sp ON sp.snipe_id = sl.id'
-                f'  WHERE {pc} GROUP BY DATE(sl.sniped_at)'
-                f') daily', pc_params
-            )
-            most_in_day = db.cursor.fetchone()[0] or 0
-
-            # Top 3 most sniped guilds
-            db.cursor.execute(
-                f'SELECT sl.guild_tag, COUNT(*) AS n FROM snipe_logs sl'
-                f' JOIN snipe_participants sp ON sp.snipe_id = sl.id'
-                f' WHERE {pc} GROUP BY sl.guild_tag ORDER BY n DESC LIMIT 3', pc_params
-            )
-            top_guilds = db.cursor.fetchall()
-
-            # All sniped HQs by frequency
-            db.cursor.execute(
-                f'SELECT sl.hq, COUNT(*) AS n FROM snipe_logs sl'
-                f' JOIN snipe_participants sp ON sp.snipe_id = sl.id'
-                f' WHERE {pc} GROUP BY sl.hq ORDER BY n DESC', pc_params
-            )
-            hq_rows = db.cursor.fetchall()
-
-            # Top teammates by shared snipe count, keyed by teammate identity
-            # (self excluded by identity, not name, so renames never leak in)
-            tm_key, tm_key_params, tm_match = _player_key_parts(uuid, ign, alias='other_sp')
-            db.cursor.execute(
-                f'SELECT (array_agg(other_sp.ign ORDER BY other_sp.snipe_id DESC))[1] AS tm_ign,'
-                f' COUNT(*) AS shared FROM snipe_participants other_sp'
-                f' WHERE other_sp.snipe_id IN ('
-                f'   SELECT sp.snipe_id FROM snipe_participants sp WHERE {pc}'
-                f' ) AND {tm_key} != %s'
-                f' GROUP BY {tm_key} ORDER BY shared DESC LIMIT 6',
-                pc_params + tm_key_params + [tm_match] + tm_key_params
-            )
-            teammate_rows = db.cursor.fetchall()
-
-            # Most played role + count (all-time)
-            db.cursor.execute(
-                f'SELECT role, COUNT(*) FROM snipe_participants sp WHERE {pc}'
-                f' GROUP BY role ORDER BY COUNT(*) DESC LIMIT 1', pc_params
-            )
-            role_row = db.cursor.fetchone()
-            top_role = f'{role_row[0]} ({role_row[1]})' if role_row else None
-
-            # Number of distinct seasons with at least one snipe
-            db.cursor.execute(
-                f'SELECT COUNT(DISTINCT sl.season) FROM snipe_logs sl'
-                f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
-            )
-            seasons_active = db.cursor.fetchone()[0] or 0
-
-            # Compute daily snipe streaks
-            db.cursor.execute(
-                f"SELECT DISTINCT DATE(sl.sniped_at AT TIME ZONE 'UTC') FROM snipe_logs sl"
-                f' JOIN snipe_participants sp ON sp.snipe_id = sl.id WHERE {pc}', pc_params
-            )
-            snipe_dates          = [row[0] for row in db.cursor.fetchall()]
-            streak_best, streak_cur = _compute_streaks(snipe_dates)
-
-        finally:
-            db.close()
+        (
+            ign, total_snipes, rank_total, rank_diff, pb_row,
+            dry_snipes, zero_conn_count, most_in_day,
+            unique_hqs, unique_guilds, first_snipe, latest_snipe,
+            top_guilds, hq_rows, teammate_rows,
+            top_role, streak_best, streak_cur, seasons_active,
+        ) = await asyncio.to_thread(fetch, ign)
 
         # Fetch TAq rank badge info
         rank_text = rank_color = None
@@ -1553,7 +1581,8 @@ class SnipeTracker(commands.Cog):
         guild_colors = await _get_guild_color_map(tag for tag, _ in top_guilds)
 
         # Generate and send stats card
-        card = _generate_snipe_card(
+        file = await asyncio.to_thread(
+            _card_file, f'snipe_{ign}.png', _generate_snipe_card,
             ign, total_snipes, rank_total, rank_diff, pb_row,
             dry_snipes, zero_conn_count, most_in_day,
             unique_hqs, unique_guilds, first_snipe, latest_snipe,
@@ -1561,10 +1590,7 @@ class SnipeTracker(commands.Cog):
             top_role, streak_best, streak_cur, seasons_active,
             rank_text=rank_text, rank_color=rank_color, guild_colors=guild_colors,
         )
-        buf = BytesIO()
-        card.save(buf, format='PNG')
-        buf.seek(0)
-        await ctx.followup.send(file=discord.File(buf, filename=f'snipe_{ign}.png'))
+        await ctx.followup.send(file=file)
 
     # ── /snipe leaderboard ────────────────────────────────────────────────────
 
@@ -1576,31 +1602,36 @@ class SnipeTracker(commands.Cog):
         season: discord.Option(int, 'Season (0 = all-time, default = current)', required=False, default=None),
     ):
         await ctx.defer()
-        # Resolve season clause and label
-        sc, sp  = _season_clause(season)
-        sl      = _season_label(season)
 
-        # Fetch and sort all player stats
-        db = DB()
-        db.connect()
-        try:
-            player_stats = _fetch_lb_data(db, sc, sp)
-        finally:
-            db.close()
+        def build():
+            # Resolve season clause and label
+            sc, sp  = _season_clause(season)
+            sl      = _season_label(season)
 
-        player_stats.sort(key=_LB_SORT_KEY[sort])
+            # Fetch and sort all player stats
+            db = DB()
+            db.connect()
+            try:
+                player_stats = _fetch_lb_data(db, sc, sp)
+            finally:
+                db.close()
 
-        # Paginate into leaderboard cards
-        PER_PAGE    = 10
-        total_pages = max(1, math.ceil(len(player_stats) / PER_PAGE))
-        cards = [
-            _generate_lb_card(
-                player_stats[i * PER_PAGE:(i + 1) * PER_PAGE],
-                sort, sl, i + 1, total_pages, i * PER_PAGE + 1
-            )
-            for i in range(total_pages)
-        ]
-        await respond_paginator(_make_paginator(_pages_from_cards(cards, 'lb')), ctx.interaction)
+            player_stats.sort(key=_LB_SORT_KEY[sort])
+
+            # Paginate into leaderboard cards
+            PER_PAGE    = 10
+            total_pages = max(1, math.ceil(len(player_stats) / PER_PAGE))
+            cards = [
+                _generate_lb_card(
+                    player_stats[i * PER_PAGE:(i + 1) * PER_PAGE],
+                    sort, sl, i + 1, total_pages, i * PER_PAGE + 1
+                )
+                for i in range(total_pages)
+            ]
+            return _pages_from_cards(cards, 'lb')
+
+        book = await asyncio.to_thread(build)
+        await respond_paginator(_make_paginator(book), ctx.interaction)
 
     # ── /snipe roles ──────────────────────────────────────────────────────────
 
@@ -1613,39 +1644,44 @@ class SnipeTracker(commands.Cog):
         season: discord.Option(int, 'Season (0 = all-time, default = current)', required=False, default=None),
     ):
         await ctx.defer()
-        # Resolve season and sort order
-        sc, sp = _season_clause(season)
-        sl     = _season_label(season)
-        order  = 'COUNT(*) DESC' if sort == 'Amount' else 'MAX(sl.difficulty) DESC'
 
-        # Fetch role participants
-        db = DB()
-        db.connect()
-        try:
-            db.cursor.execute(
-                f'SELECT (array_agg(sp.ign ORDER BY sp.snipe_id DESC))[1] AS ign, '
-                f'COUNT(*) AS times, MAX(sl.difficulty) AS best_diff '
-                f'FROM snipe_participants sp '
-                f'JOIN snipe_logs sl ON sl.id = sp.snipe_id '
-                f'WHERE sp.role = %s {sc} '
-                f'GROUP BY {_ident_key("sp")} ORDER BY {order}',
-                [role] + sp
-            )
-            all_rows = db.cursor.fetchall()
-        finally:
-            db.close()
+        def build():
+            # Resolve season and sort order
+            sc, sp = _season_clause(season)
+            sl     = _season_label(season)
+            order  = 'COUNT(*) DESC' if sort == 'Amount' else 'MAX(sl.difficulty) DESC'
 
-        # Paginate into role leaderboard cards
-        PER_PAGE    = 10
-        total_pages = max(1, math.ceil(len(all_rows) / PER_PAGE))
-        cards = [
-            _generate_roles_card(
-                all_rows[i * PER_PAGE:(i + 1) * PER_PAGE],
-                role, sort, sl, i + 1, total_pages, i * PER_PAGE + 1
-            )
-            for i in range(total_pages)
-        ]
-        await respond_paginator(_make_paginator(_pages_from_cards(cards, 'roles')), ctx.interaction)
+            # Fetch role participants
+            db = DB()
+            db.connect()
+            try:
+                db.cursor.execute(
+                    f'SELECT (array_agg(sp.ign ORDER BY sp.snipe_id DESC))[1] AS ign, '
+                    f'COUNT(*) AS times, MAX(sl.difficulty) AS best_diff '
+                    f'FROM snipe_participants sp '
+                    f'JOIN snipe_logs sl ON sl.id = sp.snipe_id '
+                    f'WHERE sp.role = %s {sc} '
+                    f'GROUP BY {_ident_key("sp")} ORDER BY {order}',
+                    [role] + sp
+                )
+                all_rows = db.cursor.fetchall()
+            finally:
+                db.close()
+
+            # Paginate into role leaderboard cards
+            PER_PAGE    = 10
+            total_pages = max(1, math.ceil(len(all_rows) / PER_PAGE))
+            cards = [
+                _generate_roles_card(
+                    all_rows[i * PER_PAGE:(i + 1) * PER_PAGE],
+                    role, sort, sl, i + 1, total_pages, i * PER_PAGE + 1
+                )
+                for i in range(total_pages)
+            ]
+            return _pages_from_cards(cards, 'roles')
+
+        book = await asyncio.to_thread(build)
+        await respond_paginator(_make_paginator(book), ctx.interaction)
 
     # ── /snipe team ───────────────────────────────────────────────────────────
 
@@ -1657,77 +1693,79 @@ class SnipeTracker(commands.Cog):
         inguild: discord.Option(bool, 'Only show players currently in TAq', required=False, default=False),
     ):
         await ctx.defer()
-        # Resolve season
-        sc, sp = _season_clause(season)
-        sl     = _season_label(season)
 
-        # Fetch per-player totals and role flags
-        db = DB()
-        db.connect()
-        try:
-            db.cursor.execute(
-                f"SELECT {_ident_key('sp')} AS player_key, "
-                f"(array_agg(sp.ign ORDER BY sp.snipe_id DESC))[1] AS ign, "
-                f"COUNT(*) AS total, MAX(sl.difficulty) AS best_diff, "
-                f"MAX(CASE WHEN sp.role = 'Healer' THEN 1 ELSE 0 END) AS has_healer, "
-                f"MAX(CASE WHEN sp.role = 'Tank' THEN 1 ELSE 0 END) AS has_tank, "
-                f"MAX(CASE WHEN sp.role = 'DPS' THEN 1 ELSE 0 END) AS has_dps "
-                f' FROM snipe_participants sp'
-                f' JOIN snipe_logs sl ON sl.id = sp.snipe_id'
-                f' WHERE 1=1 {sc}'
-                f' GROUP BY player_key ORDER BY total DESC',
-                sp
-            )
-            raw_rows = db.cursor.fetchall()
-        finally:
-            db.close()
+        def build():
+            # Resolve season
+            sc, sp = _season_clause(season)
+            sl     = _season_label(season)
 
-        # Optionally filter to current TAq members. Membership is decided by
-        # uuid against live guild data so a member's pre-rename rows stay
-        # visible; name matching is the fallback for uuid-less rows only.
-        current_names = None
-        current_uuids = None
-        if inguild:
-            current_data = get_current_guild_data()
-            current_members = current_data.get('members', []) if isinstance(current_data, dict) else []
-            current_names = {
-                (member.get('name') or member.get('username') or '').casefold()
-                for member in current_members
-                if member.get('name') or member.get('username')
-            }
-            current_uuids = {
-                _norm_uuid(member.get('uuid'))
-                for member in current_members
-                if member.get('uuid')
-            }
-            if not current_names:
-                await ctx.followup.send(':no_entry: Current TAq member data is unavailable right now.')
-                return
+            # Fetch per-player totals and role flags
+            db = DB()
+            db.connect()
+            try:
+                db.cursor.execute(
+                    f"SELECT {_ident_key('sp')} AS player_key, "
+                    f"(array_agg(sp.ign ORDER BY sp.snipe_id DESC))[1] AS ign, "
+                    f"COUNT(*) AS total, MAX(sl.difficulty) AS best_diff, "
+                    f"MAX(CASE WHEN sp.role = 'Healer' THEN 1 ELSE 0 END) AS has_healer, "
+                    f"MAX(CASE WHEN sp.role = 'Tank' THEN 1 ELSE 0 END) AS has_tank, "
+                    f"MAX(CASE WHEN sp.role = 'DPS' THEN 1 ELSE 0 END) AS has_dps "
+                    f' FROM snipe_participants sp'
+                    f' JOIN snipe_logs sl ON sl.id = sp.snipe_id'
+                    f' WHERE 1=1 {sc}'
+                    f' GROUP BY player_key ORDER BY total DESC',
+                    sp
+                )
+                raw_rows = db.cursor.fetchall()
+            finally:
+                db.close()
 
-        # Build role strings per player
-        rows = []
-        for player_key, ign, total, best_diff, has_healer, has_tank, has_dps in raw_rows:
-            if current_names is not None:
-                if not player_key.startswith('ign:'):
-                    if _norm_uuid(player_key) not in current_uuids:
+            # Optionally filter to current TAq members. Membership is decided by
+            # uuid against live guild data so a member's pre-rename rows stay
+            # visible; name matching is the fallback for uuid-less rows only.
+            current_names = None
+            current_uuids = None
+            if inguild:
+                current_data = get_current_guild_data()
+                current_members = current_data.get('members', []) if isinstance(current_data, dict) else []
+                current_names = {
+                    (member.get('name') or member.get('username') or '').casefold()
+                    for member in current_members
+                    if member.get('name') or member.get('username')
+                }
+                current_uuids = {
+                    _norm_uuid(member.get('uuid'))
+                    for member in current_members
+                    if member.get('uuid')
+                }
+                if not current_names:
+                    return None
+
+            # Build role strings per player
+            rows = []
+            for player_key, ign, total, best_diff, has_healer, has_tank, has_dps in raw_rows:
+                if current_names is not None:
+                    if not player_key.startswith('ign:'):
+                        if _norm_uuid(player_key) not in current_uuids:
+                            continue
+                    elif ign.casefold() not in current_names:
                         continue
-                elif ign.casefold() not in current_names:
-                    continue
-            roles = []
-            if has_healer:
-                roles.append('Healer')
-            if has_tank:
-                roles.append('Tank')
-            if has_dps:
-                roles.append('DPS')
-            rows.append((ign, total, best_diff, ', '.join(roles) if roles else '\u2014'))
+                roles = []
+                if has_healer:
+                    roles.append('Healer')
+                if has_tank:
+                    roles.append('Tank')
+                if has_dps:
+                    roles.append('DPS')
+                rows.append((ign, total, best_diff, ', '.join(roles) if roles else '\u2014'))
 
-        # Generate and send roster card
-        card = _generate_team_card(rows, sl)
-        buf = BytesIO()
-        card.save(buf, format='PNG')
-        buf.seek(0)
-        await ctx.followup.send(file=discord.File(buf, filename='roster.png'))
+            return _card_file('roster.png', _generate_team_card, rows, sl)
+
+        file = await asyncio.to_thread(build)
+        if file is None:
+            await ctx.followup.send(':no_entry: Current TAq member data is unavailable right now.')
+            return
+        await ctx.followup.send(file=file)
 
     # ── /snipe duos ───────────────────────────────────────────────────────────
 
@@ -1738,47 +1776,52 @@ class SnipeTracker(commands.Cog):
         season: discord.Option(int, 'Season (0 = all-time, default = current)', required=False, default=None),
     ):
         await ctx.defer()
-        # Resolve season
-        sc, sp = _season_clause(season)
-        sl     = _season_label(season)
 
-        # Fetch all duo pairs with shared snipe count
-        db = DB()
-        db.connect()
-        try:
-            key_a, key_b = _ident_key('a'), _ident_key('b')
-            db.cursor.execute(
-                f'SELECT (array_agg(a.ign ORDER BY a.snipe_id DESC))[1] AS ign_a,'
-                f' (array_agg(b.ign ORDER BY b.snipe_id DESC))[1] AS ign_b,'
-                f' COUNT(*) AS shared, MAX(sl.difficulty) AS best_diff'
-                f' FROM snipe_participants a'
-                f' JOIN snipe_participants b ON a.snipe_id = b.snipe_id AND {key_a} < {key_b}'
-                f' JOIN snipe_logs sl ON sl.id = a.snipe_id'
-                f' WHERE 1=1 {sc}'
-                f' GROUP BY {key_a}, {key_b} ORDER BY shared DESC, best_diff DESC, ign_a ASC, ign_b ASC',
-                sp
-            )
-            # Pairs are keyed by identity; keep the displayed names alphabetical
-            rows = [
-                (*sorted((ign_a, ign_b)), shared, best_diff)
-                for ign_a, ign_b, shared, best_diff in db.cursor.fetchall()
+        def build():
+            # Resolve season
+            sc, sp = _season_clause(season)
+            sl     = _season_label(season)
+
+            # Fetch all duo pairs with shared snipe count
+            db = DB()
+            db.connect()
+            try:
+                key_a, key_b = _ident_key('a'), _ident_key('b')
+                db.cursor.execute(
+                    f'SELECT (array_agg(a.ign ORDER BY a.snipe_id DESC))[1] AS ign_a,'
+                    f' (array_agg(b.ign ORDER BY b.snipe_id DESC))[1] AS ign_b,'
+                    f' COUNT(*) AS shared, MAX(sl.difficulty) AS best_diff'
+                    f' FROM snipe_participants a'
+                    f' JOIN snipe_participants b ON a.snipe_id = b.snipe_id AND {key_a} < {key_b}'
+                    f' JOIN snipe_logs sl ON sl.id = a.snipe_id'
+                    f' WHERE 1=1 {sc}'
+                    f' GROUP BY {key_a}, {key_b} ORDER BY shared DESC, best_diff DESC, ign_a ASC, ign_b ASC',
+                    sp
+                )
+                # Pairs are keyed by identity; keep the displayed names alphabetical
+                rows = [
+                    (*sorted((ign_a, ign_b)), shared, best_diff)
+                    for ign_a, ign_b, shared, best_diff in db.cursor.fetchall()
+                ]
+            finally:
+                db.close()
+
+            # Paginate into duo leaderboard cards
+            total_pages = max(1, math.ceil(len(rows) / _LB_PER_PAGE))
+            cards = [
+                _generate_duo_card(
+                    rows[i * _LB_PER_PAGE:(i + 1) * _LB_PER_PAGE],
+                    sl,
+                    i + 1,
+                    total_pages,
+                    i * _LB_PER_PAGE + 1,
+                )
+                for i in range(total_pages)
             ]
-        finally:
-            db.close()
+            return _pages_from_cards(cards, 'duos')
 
-        # Paginate into duo leaderboard cards
-        total_pages = max(1, math.ceil(len(rows) / _LB_PER_PAGE))
-        cards = [
-            _generate_duo_card(
-                rows[i * _LB_PER_PAGE:(i + 1) * _LB_PER_PAGE],
-                sl,
-                i + 1,
-                total_pages,
-                i * _LB_PER_PAGE + 1,
-            )
-            for i in range(total_pages)
-        ]
-        await respond_paginator(_make_paginator(_pages_from_cards(cards, 'duos')), ctx.interaction)
+        book = await asyncio.to_thread(build)
+        await respond_paginator(_make_paginator(book), ctx.interaction)
 
     # ── /snipe overview ───────────────────────────────────────────────────────
 
@@ -1799,63 +1842,70 @@ class SnipeTracker(commands.Cog):
             "ELSE 99 END"
         )
 
-        db = DB()
-        db.connect()
-        try:
-            # Resolve player identity (uuid + latest display name)
-            ign, uuid = await _resolve_identity(db, ign)
-            pc, pc_params = _player_filter(uuid, ign)
+        def fetch(ign):
+            db = DB()
+            db.connect()
+            try:
+                # Resolve player identity (uuid + latest display name)
+                ign, uuid = _resolve_identity(db, ign)
+                pc, pc_params = _player_filter(uuid, ign)
 
-            # Total snipes and average difficulty
-            db.cursor.execute(
-                f'SELECT COUNT(*), AVG(sl.difficulty) '
-                f'FROM snipe_logs sl '
-                f'JOIN snipe_participants sp ON sp.snipe_id = sl.id '
-                f'WHERE {pc}',
-                pc_params
-            )
-            summary_row = db.cursor.fetchone()
-            total_snipes_all = summary_row[0] or 0
-            avg_diff = float(summary_row[1]) if summary_row and summary_row[1] is not None else None
+                # Total snipes and average difficulty
+                db.cursor.execute(
+                    f'SELECT COUNT(*), AVG(sl.difficulty) '
+                    f'FROM snipe_logs sl '
+                    f'JOIN snipe_participants sp ON sp.snipe_id = sl.id '
+                    f'WHERE {pc}',
+                    pc_params
+                )
+                summary_row = db.cursor.fetchone()
+                total_snipes_all = summary_row[0] or 0
+                avg_diff = float(summary_row[1]) if summary_row and summary_row[1] is not None else None
 
-            # Most frequently sniped HQ
-            db.cursor.execute(
-                f'SELECT sl.hq, COUNT(*) AS n '
-                f'FROM snipe_logs sl '
-                f'JOIN snipe_participants sp ON sp.snipe_id = sl.id '
-                f'WHERE {pc} '
-                f'GROUP BY sl.hq ORDER BY n DESC, sl.hq ASC LIMIT 1',
-                pc_params
-            )
-            top_hq_row = db.cursor.fetchone()
-            top_hq = display_hq(top_hq_row[0]) if top_hq_row else None
-            top_hq_count = top_hq_row[1] if top_hq_row else 0
+                # Most frequently sniped HQ
+                db.cursor.execute(
+                    f'SELECT sl.hq, COUNT(*) AS n '
+                    f'FROM snipe_logs sl '
+                    f'JOIN snipe_participants sp ON sp.snipe_id = sl.id '
+                    f'WHERE {pc} '
+                    f'GROUP BY sl.hq ORDER BY n DESC, sl.hq ASC LIMIT 1',
+                    pc_params
+                )
+                top_hq_row = db.cursor.fetchone()
+                top_hq = display_hq(top_hq_row[0]) if top_hq_row else None
+                top_hq_count = top_hq_row[1] if top_hq_row else 0
 
-            # Last 5 snipes for this player
-            db.cursor.execute(
-                f'SELECT sl.id, sl.sniped_at, sl.hq, sl.guild_tag, sl.difficulty, sl.conns '
-                f'FROM snipe_logs sl '
-                f'JOIN snipe_participants sp ON sp.snipe_id = sl.id '
-                f'WHERE {pc} '
-                f'ORDER BY sl.sniped_at DESC LIMIT 5',
-                pc_params
-            )
-            recent_snipes = db.cursor.fetchall()
+                # Last 5 snipes for this player
+                db.cursor.execute(
+                    f'SELECT sl.id, sl.sniped_at, sl.hq, sl.guild_tag, sl.difficulty, sl.conns '
+                    f'FROM snipe_logs sl '
+                    f'JOIN snipe_participants sp ON sp.snipe_id = sl.id '
+                    f'WHERE {pc} '
+                    f'ORDER BY sl.sniped_at DESC LIMIT 5',
+                    pc_params
+                )
+                recent_snipes = db.cursor.fetchall()
 
-            # All participants for snipes involving this player
-            pc_self, pc_self_params = _player_filter(uuid, ign, alias='self_sp')
-            db.cursor.execute(
-                f'SELECT sp.snipe_id, sp.ign, sp.role '
-                f'FROM snipe_participants sp '
-                f'WHERE sp.snipe_id IN ('
-                f'  SELECT self_sp.snipe_id FROM snipe_participants self_sp WHERE {pc_self}'
-                f') '
-                f'ORDER BY sp.snipe_id DESC, {role_case}, sp.ign ASC',
-                pc_self_params
-            )
-            team_rows = db.cursor.fetchall()
-        finally:
-            db.close()
+                # All participants for snipes involving this player
+                pc_self, pc_self_params = _player_filter(uuid, ign, alias='self_sp')
+                db.cursor.execute(
+                    f'SELECT sp.snipe_id, sp.ign, sp.role '
+                    f'FROM snipe_participants sp '
+                    f'WHERE sp.snipe_id IN ('
+                    f'  SELECT self_sp.snipe_id FROM snipe_participants self_sp WHERE {pc_self}'
+                    f') '
+                    f'ORDER BY sp.snipe_id DESC, {role_case}, sp.ign ASC',
+                    pc_self_params
+                )
+                team_rows = db.cursor.fetchall()
+            finally:
+                db.close()
+
+            return ign, total_snipes_all, avg_diff, top_hq, top_hq_count, recent_snipes, team_rows
+
+        ign, total_snipes_all, avg_diff, top_hq, top_hq_count, recent_snipes, team_rows = (
+            await asyncio.to_thread(fetch, ign)
+        )
 
         # Guard: no snipes logged yet
         if total_snipes_all == 0:
@@ -1903,17 +1953,15 @@ class SnipeTracker(commands.Cog):
             pass
 
         # Generate and send overview card
-        card = _generate_overview_card(
+        file = await asyncio.to_thread(
+            _card_file, f'snipe_overview_{ign}.png', _generate_overview_card,
             ign, rank_text, rank_color,
             most_common_team_any, team_any_count,
             most_common_team_roles, team_role_count,
             recent_snipes, recent_participants,
             avg_diff, top_hq, top_hq_count, total_snipes_all, guild_colors,
         )
-        buf = BytesIO()
-        card.save(buf, format='PNG')
-        buf.seek(0)
-        await ctx.followup.send(file=discord.File(buf, filename=f'snipe_overview_{ign}.png'))
+        await ctx.followup.send(file=file)
 
     # ── /snipe list ───────────────────────────────────────────────────────────
 
@@ -1925,45 +1973,51 @@ class SnipeTracker(commands.Cog):
         season: discord.Option(int, 'Season (0 = all-time, default = current)', required=False, default=None),
     ):
         await ctx.defer()
-        # Resolve season and sort order
-        sc, sp = _season_clause(season)
-        sl = _season_label(season)
-        order_sql = _LIST_ORDER_SQL[sort]
 
-        # SQL CASE for deterministic role sort order
-        role_case = (
-            "CASE sp.role "
-            "WHEN 'Healer' THEN 1 "
-            "WHEN 'Tank' THEN 2 "
-            "WHEN 'DPS' THEN 3 "
-            "ELSE 99 END"
-        )
+        def fetch():
+            # Resolve season and sort order
+            sc, sp = _season_clause(season)
+            sl = _season_label(season)
+            order_sql = _LIST_ORDER_SQL[sort]
 
-        db = DB()
-        db.connect()
-        try:
-            # Fetch all snipe entries for the season
-            db.cursor.execute(
-                f'SELECT sl.id, sl.sniped_at, sl.hq, sl.guild_tag, sl.difficulty, sl.conns '
-                f'FROM snipe_logs sl '
-                f'WHERE 1=1 {sc} '
-                f'ORDER BY {order_sql}',
-                sp
+            # SQL CASE for deterministic role sort order
+            role_case = (
+                "CASE sp.role "
+                "WHEN 'Healer' THEN 1 "
+                "WHEN 'Tank' THEN 2 "
+                "WHEN 'DPS' THEN 3 "
+                "ELSE 99 END"
             )
-            all_rows = db.cursor.fetchall()
 
-            # Fetch all participants for the filtered snipes
-            db.cursor.execute(
-                f'SELECT sp.snipe_id, sp.ign, sp.role '
-                f'FROM snipe_participants sp '
-                f'JOIN snipe_logs sl ON sl.id = sp.snipe_id '
-                f'WHERE 1=1 {sc} '
-                f'ORDER BY sp.snipe_id DESC, {role_case}, sp.ign ASC',
-                sp
-            )
-            participant_rows = db.cursor.fetchall()
-        finally:
-            db.close()
+            db = DB()
+            db.connect()
+            try:
+                # Fetch all snipe entries for the season
+                db.cursor.execute(
+                    f'SELECT sl.id, sl.sniped_at, sl.hq, sl.guild_tag, sl.difficulty, sl.conns '
+                    f'FROM snipe_logs sl '
+                    f'WHERE 1=1 {sc} '
+                    f'ORDER BY {order_sql}',
+                    sp
+                )
+                all_rows = db.cursor.fetchall()
+
+                # Fetch all participants for the filtered snipes
+                db.cursor.execute(
+                    f'SELECT sp.snipe_id, sp.ign, sp.role '
+                    f'FROM snipe_participants sp '
+                    f'JOIN snipe_logs sl ON sl.id = sp.snipe_id '
+                    f'WHERE 1=1 {sc} '
+                    f'ORDER BY sp.snipe_id DESC, {role_case}, sp.ign ASC',
+                    sp
+                )
+                participant_rows = db.cursor.fetchall()
+            finally:
+                db.close()
+
+            return sl, all_rows, participant_rows
+
+        sl, all_rows, participant_rows = await asyncio.to_thread(fetch)
 
         # Map participants to their snipe IDs
         participants_map = defaultdict(list)
@@ -1971,22 +2025,26 @@ class SnipeTracker(commands.Cog):
             participants_map[snipe_id].append((ign_name, role))
         guild_colors = await _get_guild_color_map(guild_tag for _, _, _, guild_tag, _, _ in all_rows)
 
-        # Paginate into list cards
-        total_pages = max(1, math.ceil(len(all_rows) / _LIST_PER_PAGE))
-        cards = [
-            _generate_list_card(
-                all_rows[i * _LIST_PER_PAGE:(i + 1) * _LIST_PER_PAGE],
-                participants_map,
-                guild_colors,
-                sort,
-                sl,
-                i + 1,
-                total_pages,
-                i * _LIST_PER_PAGE + 1,
-            )
-            for i in range(total_pages)
-        ]
-        await respond_paginator(_make_paginator(_pages_from_cards(cards, 'snipe_list')), ctx.interaction)
+        def draw():
+            # Paginate into list cards
+            total_pages = max(1, math.ceil(len(all_rows) / _LIST_PER_PAGE))
+            cards = [
+                _generate_list_card(
+                    all_rows[i * _LIST_PER_PAGE:(i + 1) * _LIST_PER_PAGE],
+                    participants_map,
+                    guild_colors,
+                    sort,
+                    sl,
+                    i + 1,
+                    total_pages,
+                    i * _LIST_PER_PAGE + 1,
+                )
+                for i in range(total_pages)
+            ]
+            return _pages_from_cards(cards, 'snipe_list')
+
+        book = await asyncio.to_thread(draw)
+        await respond_paginator(_make_paginator(book), ctx.interaction)
 
     # ── /warseason ────────────────────────────────────────────────────────────
 

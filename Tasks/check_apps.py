@@ -25,6 +25,44 @@ from Helpers.app_transcript import (
 from Helpers.variables import APP_MANAGER_ROLE_ID, APP_MANAGER_ROLE_MENTION, TAQ_GUILD_ID, CLOSED_CATEGORY_NAME, is_home_guild
 
 
+def _load_pending_leaves():
+    """Clear flags on applicants who already joined, then list who is still pending.
+
+    A flag left on an applicant who already joined would fire the
+    "left their guild" ping the day they leave TAq (TAQ-81).
+    """
+    db = DB()
+    db.connect()
+    try:
+        stale = clear_stale_pending_leaves(db.cursor)
+        if stale:
+            db.connection.commit()
+        return stale, fetch_pending_leaves(db.cursor)
+    finally:
+        db.close()
+
+
+def _linked_uuid(discord_id):
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute("SELECT uuid FROM discord_links WHERE discord_id = %s", (int(discord_id),))
+        row = db.cursor.fetchone()
+        return str(row[0]) if row and row[0] else None
+    finally:
+        db.close()
+
+
+def _clear_pending_leave(app_id):
+    db = DB()
+    db.connect()
+    try:
+        db.cursor.execute(CLEAR_LEAVE_SQL, (app_id,))
+        db.connection.commit()
+    finally:
+        db.close()
+
+
 class CheckApps(commands.Cog):
     def __init__(self, client):
         self.client = client
@@ -34,17 +72,9 @@ class CheckApps(commands.Cog):
     @tasks.loop(minutes=3)
     async def check_guild_leave(self):
         """Monitor accepted guild applications where the player needs to leave their current guild."""
-        db = DB()
-        db.connect()
-        # A flag left on an applicant who already joined would fire the
-        # "left their guild" ping the day they leave TAq (TAQ-81).
-        stale = clear_stale_pending_leaves(db.cursor)
-        if stale:
-            db.connection.commit()
-            for stale_id, stale_ign in stale:
-                log(INFO, f"Cleared stale guild_leave_pending on app {stale_id} ({stale_ign}): already joined.", context="check_apps")
-        rows = fetch_pending_leaves(db.cursor)
-        db.close()
+        stale, rows = await asyncio.to_thread(_load_pending_leaves)
+        for stale_id, stale_ign in stale or []:
+            log(INFO, f"Cleared stale guild_leave_pending on app {stale_id} ({stale_ign}): already joined.", context="check_apps")
 
         if not rows:
             return
@@ -69,18 +99,7 @@ class CheckApps(commands.Cog):
             return
 
         # Get UUID: try discord_links first, then Mojang lookup
-        uuid = None
-        if discord_id:
-            db = DB()
-            db.connect()
-            db.cursor.execute(
-                "SELECT uuid FROM discord_links WHERE discord_id = %s",
-                (int(discord_id),)
-            )
-            link_row = db.cursor.fetchone()
-            db.close()
-            if link_row and link_row[0]:
-                uuid = str(link_row[0])
+        uuid = await asyncio.to_thread(_linked_uuid, discord_id) if discord_id else None
 
         if not uuid:
             uuid_data = await asyncio.to_thread(getPlayerUUID, ign)
@@ -96,11 +115,7 @@ class CheckApps(commands.Cog):
 
         # Player has left their guild, or is already in TAq (left and joined
         # between two polls, or registered by hand) -- either way, stop watching.
-        db = DB()
-        db.connect()
-        db.cursor.execute(CLEAR_LEAVE_SQL, (app_id,))
-        db.connection.commit()
-        db.close()
+        await asyncio.to_thread(_clear_pending_leave, app_id)
 
         if outcome == "joined":
             log(INFO, f"{ign} is already in TAq; cleared guild_leave_pending on app {app_id}.", context="check_apps")

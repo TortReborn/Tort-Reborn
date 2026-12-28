@@ -1,3 +1,4 @@
+import asyncio
 import json
 import math
 import time
@@ -88,7 +89,7 @@ class Activity(commands.Cog):
     def __init__(self, client: commands.Bot):
         self.client = client
 
-    def _make_activity_pages(self, playerdata: list, order_by: str, days: int) -> pages.Paginator:
+    def _make_activity_pages(self, playerdata: list, order_by: str, days: int) -> list[Page]:
         """
         Create image pages for the leaderboard.
         """
@@ -234,9 +235,7 @@ class Activity(commands.Cog):
             file = discord.File(buffer, filename=f"activity_{int(time.time())}_{page_idx}.png")
             pages_list.append(Page(content='', files=[file]))
 
-        paginator = pages.Paginator(pages=pages_list)
-        add_paginator_buttons(paginator)
-        return paginator
+        return pages_list
 
     @slash_command(
         description='Displays activity of members',
@@ -253,101 +252,108 @@ class Activity(commands.Cog):
         """
         await ctx.interaction.response.defer()
         try:
-            db = DB()
-            db.connect()
-
-            playerdata = []
-            now_dt = datetime.datetime.utcnow()
-
-            try:
-                current = get_current_guild_data_with_db(db)
-                current_members = current.get('members', []) if isinstance(current, dict) else []
-
-                db.cursor.execute("SELECT uuid, rank FROM discord_links")
-                uuid_to_rank = {u: r for u, r in db.cursor.fetchall()}
-
-                joined_dates_by_uuid = {}
-                joined_dt_by_uuid = {}
-                for member in current_members:
-                    raw_joined = member.get('joined')
-                    try:
-                        joined_dt = parser.isoparse(raw_joined) if raw_joined else None
-                        if joined_dt and joined_dt.tzinfo:
-                            joined_dt = joined_dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-                    except Exception:
-                        joined_dt = None
-                    uuid = (member.get('uuid') or '').lower()
-                    joined_dt_by_uuid[uuid] = joined_dt
-                    joined_dates_by_uuid[uuid] = joined_dt.date() if joined_dt else None
-
-                baseline_by_uuid = get_player_activity_baselines_for_members_with_db(
-                    db,
-                    'playtime',
-                    days,
-                    joined_dates_by_uuid,
-                )
-
-                for member in current_members:
-                    if not isinstance(member, dict):
-                        continue
-
-                    uuid = member.get('uuid')
-                    last_join_iso = member.get('lastJoin')
-                    if not last_join_iso:
-                        # TAq creation date
-                        last_join_iso = "2020-03-22T11:11:17.810000Z"
-
-                    try:
-                        days_since = date_diff(parser.isoparse(last_join_iso))
-                    except Exception:
-                        days_since = 9999
-                    days_since = max(0, days_since)
-
-                    raw_playtime = member.get('playtime')
-                    playtime_is_private = raw_playtime is None  # Detect if playtime is actually null/private
-                    playtime = raw_playtime if raw_playtime is not None else 0
-                    uuid = member.get('uuid', '').lower()
-
-                    joined_dt = joined_dt_by_uuid.get(uuid)
-                    if joined_dt:
-                        member_for = max(0, (now_dt - joined_dt).days)
-                    else:
-                        member_for = 0
-
-                    baseline_pt, _ = baseline_by_uuid.get(uuid, (0, True))
-
-                    # Compute actual playtime delta, capped at the window's max (TAQ-49)
-                    real_pt = cap_playtime_window(max(0, float(playtime) - float(baseline_pt)), days)
-
-                    # New members (joined within 1 day) have no reliable baseline
-                    if member_for < 2:
-                        real_pt = 0
-
-                    discord_rank = uuid_to_rank.get(uuid) or member.get('rank', 'unknown')
-
-                    # Detect if lastJoin is private/unavailable
-                    last_join_is_private = member.get('lastJoin') is None
-
-                    WEEKLY_REQUIREMENT = 5.0
-                    below_threshold = real_pt < WEEKLY_REQUIREMENT
-
-                    playerdata.append({
-                        'uuid': uuid,
-                        'name': member.get('name', 'Unknown'),
-                        'playtime': real_pt,
-                        'last_join': days_since,
-                        'last_join_is_private': last_join_is_private,
-                        'member_for': member_for,
-                        'below_threshold': below_threshold,
-                        'game_rank': member.get('rank'),
-                        'discord_rank': discord_rank,
-                        'playtime_is_private': playtime_is_private,
-                    })
-            finally:
-                db.close()
+            book = await asyncio.to_thread(self._build_pages, order_by, days)
         except BatchBaselineQueryError:
             await ctx.followup.send("Activity data is temporarily unavailable. Please try again later.", ephemeral=True)
             return
+
+        paginator = pages.Paginator(pages=book)
+        add_paginator_buttons(paginator)
+        await paginator.respond(ctx.interaction, ephemeral=False)
+
+    def _build_pages(self, order_by: str, days: int) -> list[Page]:
+        db = DB()
+        db.connect()
+
+        playerdata = []
+        now_dt = datetime.datetime.utcnow()
+
+        try:
+            current = get_current_guild_data_with_db(db)
+            current_members = current.get('members', []) if isinstance(current, dict) else []
+
+            db.cursor.execute("SELECT uuid, rank FROM discord_links")
+            uuid_to_rank = {u: r for u, r in db.cursor.fetchall()}
+
+            joined_dates_by_uuid = {}
+            joined_dt_by_uuid = {}
+            for member in current_members:
+                raw_joined = member.get('joined')
+                try:
+                    joined_dt = parser.isoparse(raw_joined) if raw_joined else None
+                    if joined_dt and joined_dt.tzinfo:
+                        joined_dt = joined_dt.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                except Exception:
+                    joined_dt = None
+                uuid = (member.get('uuid') or '').lower()
+                joined_dt_by_uuid[uuid] = joined_dt
+                joined_dates_by_uuid[uuid] = joined_dt.date() if joined_dt else None
+
+            baseline_by_uuid = get_player_activity_baselines_for_members_with_db(
+                db,
+                'playtime',
+                days,
+                joined_dates_by_uuid,
+            )
+
+            for member in current_members:
+                if not isinstance(member, dict):
+                    continue
+
+                uuid = member.get('uuid')
+                last_join_iso = member.get('lastJoin')
+                if not last_join_iso:
+                    # TAq creation date
+                    last_join_iso = "2020-03-22T11:11:17.810000Z"
+
+                try:
+                    days_since = date_diff(parser.isoparse(last_join_iso))
+                except Exception:
+                    days_since = 9999
+                days_since = max(0, days_since)
+
+                raw_playtime = member.get('playtime')
+                playtime_is_private = raw_playtime is None  # Detect if playtime is actually null/private
+                playtime = raw_playtime if raw_playtime is not None else 0
+                uuid = member.get('uuid', '').lower()
+
+                joined_dt = joined_dt_by_uuid.get(uuid)
+                if joined_dt:
+                    member_for = max(0, (now_dt - joined_dt).days)
+                else:
+                    member_for = 0
+
+                baseline_pt, _ = baseline_by_uuid.get(uuid, (0, True))
+
+                # Compute actual playtime delta, capped at the window's max (TAQ-49)
+                real_pt = cap_playtime_window(max(0, float(playtime) - float(baseline_pt)), days)
+
+                # New members (joined within 1 day) have no reliable baseline
+                if member_for < 2:
+                    real_pt = 0
+
+                discord_rank = uuid_to_rank.get(uuid) or member.get('rank', 'unknown')
+
+                # Detect if lastJoin is private/unavailable
+                last_join_is_private = member.get('lastJoin') is None
+
+                WEEKLY_REQUIREMENT = 5.0
+                below_threshold = real_pt < WEEKLY_REQUIREMENT
+
+                playerdata.append({
+                    'uuid': uuid,
+                    'name': member.get('name', 'Unknown'),
+                    'playtime': real_pt,
+                    'last_join': days_since,
+                    'last_join_is_private': last_join_is_private,
+                    'member_for': member_for,
+                    'below_threshold': below_threshold,
+                    'game_rank': member.get('rank'),
+                    'discord_rank': discord_rank,
+                    'playtime_is_private': playtime_is_private,
+                })
+        finally:
+            db.close()
 
         if order_by == 'Playtime':
             # Private profiles at bottom, then by playtime descending
@@ -370,8 +376,7 @@ class Activity(commands.Cog):
             ))
         else:
             playerdata.sort(key=lambda x: x['last_join'], reverse=True)
-        paginator = self._make_activity_pages(playerdata, order_by, days)
-        await paginator.respond(ctx.interaction, ephemeral=False)
+        return self._make_activity_pages(playerdata, order_by, days)
 
     @commands.Cog.listener()
     async def on_ready(self):

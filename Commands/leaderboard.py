@@ -1,3 +1,4 @@
+import asyncio
 import math
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -22,9 +23,9 @@ from Helpers.pagination import add_paginator_buttons
 # Core leaderboard generator
 # ============================
 
-def create_leaderboard(order_key: str, key_icon: str, header: str, days: int = 7) -> pages.Paginator:
+def _leaderboard_pages(order_key: str, key_icon: str, header: str, days: int = 7) -> List[Page]:
     """
-    Build a paginator filled with leaderboard images for a given metric.
+    Draw the leaderboard pages for a given metric. Blocking: call it in a thread.
 
     Uses current guild data (live) minus baseline from player_activity database table.
 
@@ -34,7 +35,7 @@ def create_leaderboard(order_key: str, key_icon: str, header: str, days: int = 7
         header:   path to the title image pasted at the top of the page
         days:     last N calendar days to sum (<=0 => all-time, i.e., current totals)
     Returns:
-        discord.ext.pages.Paginator instance ready to respond.
+        One Page per ten members, or a single text page when there is nothing to show.
     """
     # Keys that are cumulative in our snapshots and should use (current - baseline)
     CUMULATIVE_KEYS = {"contributed", "wars", "playtime", "shells", "raids"}
@@ -48,10 +49,10 @@ def create_leaderboard(order_key: str, key_icon: str, header: str, days: int = 7
     try:
         current_data = get_current_guild_data_with_db(db)
         if not current_data:
-            return pages.Paginator(pages=[Page(content='No current activity available.')])
+            return [Page(content='No current activity available.')]
 
         if not isinstance(current_data, dict) or not current_data.get('members'):
-            return pages.Paginator(pages=[Page(content='No current activity members found.')])
+            return [Page(content='No current activity members found.')]
 
         # Current/live membership is source of truth for "who to list" and "names"
         current_members = current_data.get('members', [])
@@ -222,7 +223,7 @@ def create_leaderboard(order_key: str, key_icon: str, header: str, days: int = 7
 
     # Nothing to show?
     if not player_rows:
-        return pages.Paginator(pages=[Page(content='No data available.')])
+        return [Page(content='No data available.')]
 
     # ---------------------------
     # Sort & paginate
@@ -320,9 +321,14 @@ def create_leaderboard(order_key: str, key_icon: str, header: str, days: int = 7
         leaderboard_img = discord.File(buf, filename=f"leaderboard{t}_{page_index}.png")
         book.append(Page(content='', files=[leaderboard_img]))
 
+    return book
+
+
+async def create_leaderboard(order_key: str, key_icon: str, header: str, days: int = 7) -> pages.Paginator:
+    book = await asyncio.to_thread(_leaderboard_pages, order_key, key_icon, header, days)
+    # A View needs the running event loop, so it cannot be built in the thread.
     paginator = pages.Paginator(pages=book)
     add_paginator_buttons(paginator)
-
     return paginator
 
 
@@ -362,7 +368,7 @@ class Leaderboard(commands.Cog):
         await message.defer()
         try:
             resolved_days = _resolve_days(period, days)
-            book = create_leaderboard('contributed', 'images/profile/xp.png', 'images/profile/guxp_title.png', days=resolved_days)
+            book = await create_leaderboard('contributed', 'images/profile/xp.png', 'images/profile/guxp_title.png', days=resolved_days)
             await book.respond(message.interaction)
         except BatchBaselineQueryError:
             await message.respond("Activity data is temporarily unavailable. Please try again later.", ephemeral=True)
@@ -378,7 +384,7 @@ class Leaderboard(commands.Cog):
         await message.defer()
         try:
             resolved_days = _resolve_days(period, days)
-            book = create_leaderboard('wars', 'images/profile/wars.png', 'images/profile/wars_title.png', days=resolved_days)
+            book = await create_leaderboard('wars', 'images/profile/wars.png', 'images/profile/wars_title.png', days=resolved_days)
             await book.respond(message.interaction)
         except BatchBaselineQueryError:
             await message.respond("Activity data is temporarily unavailable. Please try again later.", ephemeral=True)
@@ -394,7 +400,7 @@ class Leaderboard(commands.Cog):
         await message.defer()
         try:
             resolved_days = _resolve_days(period, days)
-            book = create_leaderboard('playtime', 'images/profile/playtime.png', 'images/profile/playtime_title.png', days=resolved_days)
+            book = await create_leaderboard('playtime', 'images/profile/playtime.png', 'images/profile/playtime_title.png', days=resolved_days)
             await book.respond(message.interaction)
         except BatchBaselineQueryError:
             await message.respond("Activity data is temporarily unavailable. Please try again later.", ephemeral=True)
@@ -410,7 +416,7 @@ class Leaderboard(commands.Cog):
         await message.defer()
         try:
             resolved_days = _resolve_days(period, days)
-            book = create_leaderboard('shells', 'images/profile/shells.png', 'images/profile/shell_leaderboard.png', days=resolved_days)
+            book = await create_leaderboard('shells', 'images/profile/shells.png', 'images/profile/shell_leaderboard.png', days=resolved_days)
             await book.respond(message.interaction)
         except BatchBaselineQueryError:
             await message.respond("Activity data is temporarily unavailable. Please try again later.", ephemeral=True)
@@ -427,7 +433,7 @@ class Leaderboard(commands.Cog):
         await message.defer()
         try:
             resolved_days = _resolve_days(period, days)
-            book = create_leaderboard('raids', 'images/profile/raid_icon.png', 'images/profile/raids_title.png', days=resolved_days)
+            book = await create_leaderboard('raids', 'images/profile/raid_icon.png', 'images/profile/raids_title.png', days=resolved_days)
             await book.respond(message.interaction)
         except BatchBaselineQueryError:
             await message.respond("Activity data is temporarily unavailable. Please try again later.", ephemeral=True)

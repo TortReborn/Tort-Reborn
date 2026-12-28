@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta
 from typing import List, Dict, Any
 
@@ -291,7 +292,7 @@ class TopWars(commands.Cog):
             )
             return
 
-        war_data = get_wars_in_range(start, end)
+        war_data = await asyncio.to_thread(get_wars_in_range, start, end)
 
         if not war_data:
             await ctx.followup.send(

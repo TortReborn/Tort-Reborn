@@ -49,6 +49,9 @@ SHADOWED_TABLES = [
     "shell_transactions",
     "tome_requests",
     "tome_events",
+    "aspect_queue",
+    "aspect_blacklist",
+    "distribution_log",
 ]
 
 
