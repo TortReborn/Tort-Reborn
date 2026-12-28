@@ -17,6 +17,7 @@ from Helpers.ally_registration import register_community_member
 from Helpers.database import DB
 from Helpers.embed_updater import update_web_poll_embed
 from Helpers.functions import getPlayerUUID, getPlayerDatav3
+from Helpers.guild_capacity import AcceptError, accept_guild_application
 from Helpers.links import LinkConflictError
 from Helpers.registration import upsert_identity
 from Helpers.openai_helper import parse_recruiter_source
@@ -210,6 +211,16 @@ class WebAppCommands(commands.Cog):
                             if current_guild_name == "The Aquarium":
                                 in_taq = True
 
+        # Accept before telling the applicant, so nobody is promised a slot that is gone.
+        try:
+            await asyncio.to_thread(
+                accept_guild_application, app_id, now,
+                guild_leave_pending=in_guild and not in_taq, already_member=in_taq,
+            )
+        except AcceptError as e:
+            await ctx.followup.send(str(e), ephemeral=True)
+            return
+
         # Send message based on guild status
         link_id = applicant.id if applicant else int(app["discord_id"])
 
@@ -300,11 +311,6 @@ class WebAppCommands(commands.Cog):
                     )
             await update_web_poll_embed(self.client, channel.id, ":green_circle: Invited", 0x3ED63E)
             feedback = f"Application accepted. IGN: `{ign}`. User will be auto-registered when they join."
-
-        # Update DB (guild_leave_pending only if in another guild, not TAq)
-        await asyncio.to_thread(
-            self._db_accept, app_id, now, in_guild and not in_taq
-        )
 
         # Update exec thread
         await self._update_exec_thread(app["thread_id"], "accepted", "Guild Member", ign)

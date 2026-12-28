@@ -1,7 +1,12 @@
 from datetime import timedelta
 import json
 
+from Helpers.logger import log, WARN
 from Helpers.roster import uuid_key, _parse_joined
+
+# Reports run ahead of the guild API by minutes. One the API still contradicts
+# after this long was wrong, such as a nickname read as another player's name.
+UNCONFIRMED_REPORT_LIMIT = timedelta(hours=2)
 
 
 def reconcile_members(members, overrides, snapshot_at) -> tuple[list[dict], dict[str, bool]]:
@@ -32,6 +37,12 @@ def reconcile_members(members, overrides, snapshot_at) -> tuple[list[dict], dict
     return list(effective.values()), matches
 
 
+def expired_overrides(overrides, matches, snapshot_at) -> list[dict]:
+    return [o for o in overrides
+            if matches.get(uuid_key(o['uuid'])) is False
+            and snapshot_at - o['received_at'] >= UNCONFIRMED_REPORT_LIMIT]
+
+
 def snapshot_members(cursor, members, snapshot_at) -> list[dict]:
     cursor.execute("SELECT pg_advisory_xact_lock(hashtext('guild-roster'))")
     cursor.execute("SELECT to_regclass('guild_roster_overrides') IS NOT NULL")
@@ -42,6 +53,14 @@ def snapshot_members(cursor, members, snapshot_at) -> list[dict]:
     fields = ['uuid', 'ign', 'present', 'in_game_rank', 'joined_at', 'received_at', 'observed_at', 'checked_at']
     overrides = [dict(zip(fields, row)) for row in cursor.fetchall()]
     effective, matches = reconcile_members(members, overrides, snapshot_at)
+    expired = expired_overrides(overrides, matches, snapshot_at)
+    if expired:
+        log(WARN, "Dropped guild reports the API never confirmed: "
+            + ", ".join(o['ign'] for o in expired), context="guild_member_events")
+        cursor.execute("DELETE FROM guild_roster_overrides WHERE uuid=ANY(%s::uuid[])",
+                       ([o['uuid'] for o in expired],))
+        overrides = [o for o in overrides if o not in expired]
+        effective, matches = reconcile_members(members, overrides, snapshot_at)
     for key, match in matches.items():
         cursor.execute("""UPDATE guild_roster_overrides
                              SET checked_at=%s,matching_polls=CASE WHEN %s THEN matching_polls+1 ELSE 0 END
