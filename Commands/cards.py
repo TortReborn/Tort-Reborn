@@ -1264,7 +1264,7 @@ class TradeBuilderView(discord.ui.View):
         except discord.HTTPException:
             pass
 
-    async def _refresh(self, interaction: discord.Interaction):
+    async def _redraw(self, interaction: discord.Interaction):
         self._layout()
         await interaction.response.edit_message(embed=self.embed(), view=self)
 
@@ -1290,56 +1290,56 @@ class TradeBuilderView(discord.ui.View):
             card, _, _ = next(s for s in self.stacks[self.side]
                               if s[0]["slug"] == slug and s[1] == star)
             lines[(slug, star)] = TradeLine(card, star, 1)
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _removed(self, interaction: discord.Interaction):
         for value in interaction.data["values"]:
             self.lines[self.side].pop(_parse_stack(value), None)
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _tier_changed(self, interaction: discord.Interaction):
         value = interaction.data["values"][0]
         state = self.filters[self.side]
         state.tier = None if value == "all" else value
         state.page = 0
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _previous(self, interaction: discord.Interaction):
         self.filters[self.side].page -= 1
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _next(self, interaction: discord.Interaction):
         self.filters[self.side].page += 1
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _flip(self, interaction: discord.Interaction):
         self.side = "want" if self.side == "give" else "give"
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _cycle_scope(self, interaction: discord.Interaction):
         state = self.filters[self.side]
         state.scope = self.SCOPES[(self.SCOPES.index(state.scope) + 1)
                                   % len(self.SCOPES)]
         state.page = 0
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _cycle_sort(self, interaction: discord.Interaction):
         state = self.filters[self.side]
         state.sort = self.SORTS[(self.SORTS.index(state.sort) + 1)
                                 % len(self.SORTS)]
         state.page = 0
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _search(self, interaction: discord.Interaction):
         await interaction.response.send_modal(TradeSearchModal(self))
 
     async def _review(self, interaction: discord.Interaction):
         self.reviewing = True
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _back(self, interaction: discord.Interaction):
         self.reviewing = False
-        await self._refresh(interaction)
+        await self._redraw(interaction)
 
     async def _cancel(self, interaction: discord.Interaction):
         self.stop()
