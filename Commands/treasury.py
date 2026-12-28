@@ -1,3 +1,5 @@
+import asyncio
+
 import discord
 from discord.ext import commands, pages
 from discord.commands import slash_command
@@ -24,7 +26,7 @@ class Treasury(commands.Cog):
 
         try:
             # 1. Load territory data
-            all_territories = get_territory_data()
+            all_territories = await asyncio.to_thread(get_territory_data)
 
             if not all_territories:
                 embed = discord.Embed(

@@ -86,6 +86,23 @@ def _read_territories_sync() -> dict:
         pass
     return {}
 
+def _attack_pings_enabled(guild_id: int) -> bool:
+    """The /toggle attack_ping setting; on when it was never set or cannot be read."""
+    try:
+        db = DB()
+        db.connect()
+        try:
+            db.cursor.execute(
+                "SELECT setting_value FROM guild_settings WHERE guild_id = %s AND setting_key = %s",
+                (guild_id, 'attack_ping')
+            )
+            row = db.cursor.fetchone()
+        finally:
+            db.close()
+        return row is None or bool(row[0])
+    except Exception:
+        return True
+
 def _stamp_territory_check(cursor):
     epoch_time = datetime.datetime.fromtimestamp(0, tz=datetime.timezone.utc)
     cursor.execute("""
@@ -537,20 +554,7 @@ class TerritoryTracker(commands.Cog):
 
                         # Check if attack pings are enabled via toggle
                         if should_ping_spearhead and alert_chan:
-                            try:
-                                db = DB()
-                                db.connect()
-                                db.cursor.execute(
-                                    "SELECT setting_value FROM guild_settings WHERE guild_id = %s AND setting_key = %s",
-                                    (alert_chan.guild.id, 'attack_ping')
-                                )
-                                result = db.cursor.fetchone()
-                                db.close()
-                                # Default to True if no setting exists, but respect toggle if set
-                                if result is not None and not result[0]:
-                                    should_ping_spearhead = False
-                            except Exception:
-                                pass  # If DB check fails, use the existing should_ping_spearhead value
+                            should_ping_spearhead = await asyncio.to_thread(_attack_pings_enabled, alert_chan.guild.id)
 
                         # get the guild that took the territory and build message
                         if lost_terr:

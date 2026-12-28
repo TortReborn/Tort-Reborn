@@ -1,3 +1,4 @@
+import asyncio
 import math
 import time
 from io import BytesIO
@@ -48,6 +49,12 @@ class Shell(commands.Cog):
     @shell_group.command(description='Displays the top shell balances')
     async def baltop(self, message: ApplicationContext):
         await message.response.defer()
+        book = await asyncio.to_thread(self._baltop_pages)
+        final_book = pages.Paginator(pages=book)
+        add_paginator_buttons(final_book)
+        await final_book.respond(message.interaction)
+
+    def _baltop_pages(self) -> list[Page]:
         db = DB()
         db.connect()
         try:
@@ -149,10 +156,7 @@ class Shell(commands.Cog):
                 leaderboard_img = discord.File(buf, filename=f"leaderboard{t}_{page}.png")
                 book.append(Page(content='', files=[leaderboard_img]))
 
-            final_book = pages.Paginator(pages=book)
-            add_paginator_buttons(final_book)
-
-            await final_book.respond(message.interaction)
+            return book
         finally:
             db.close()
 

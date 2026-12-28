@@ -994,7 +994,7 @@ class LootPool(commands.Cog):
 
         raw_resp.raise_for_status()
         raw_data = raw_resp.json()
-        self._cache_data('aspectData', raw_data if isinstance(raw_data, dict) else {"data": raw_data})
+        await asyncio.to_thread(self._cache_data, 'aspectData', raw_data if isinstance(raw_data, dict) else {"data": raw_data})
 
         last_raid_reset = self._last_reset(self.RAID_RESET_WEEKDAY, self.RAID_RESET_HOUR_UTC)
         raid_entries = raw_data if isinstance(raw_data, list) else []
@@ -1065,7 +1065,7 @@ class LootPool(commands.Cog):
             log(ERROR, f"Failed to fetch Wynnventory loot run data: {lootpool_raw}", context="lootpool")
             lootpool_raw = []
         else:
-            self._cache_data('lootpoolData', lootpool_raw if isinstance(lootpool_raw, dict) else {"data": lootpool_raw})
+            await asyncio.to_thread(self._cache_data, 'lootpoolData', lootpool_raw if isinstance(lootpool_raw, dict) else {"data": lootpool_raw})
 
         wynnventory_loot = self._extract_wynnventory_lootruns(lootpool_raw)
         loot = {} if isinstance(official_raw, Exception) else self._extract_official_lootruns(official_raw)

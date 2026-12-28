@@ -48,12 +48,106 @@ async def resolve_name(uuid: str) -> str:
     return uuid[:8]
 
 
+def _with_db(work, *args):
+    """Run work(db, *args) on its own connection. Blocking."""
+    db = DB()
+    db.connect()
+    try:
+        return work(db, *args)
+    finally:
+        db.close()
+
+
+def _guild_names() -> dict[str, str]:
+    return {m["uuid"]: m["name"] for m in Guild("The Aquarium").all_members}
+
+
+def _pick_recipients(db, amount: int):
+    """Rebuild the queue and take aspects off the uncollected pool, then the rotation."""
+    # Rebuild queue and get current state
+    queue, start = aspect_db.rebuild_queue(db)
+
+    # Get guild for member lookup
+    guild = Guild("The Aquarium")
+    cutoff = datetime.datetime.now(timezone.utc) - timedelta(days=0 if IS_TEST_PROFILE else 7)
+
+    # Build member map for 7-day check
+    member_map = {}
+    for m in guild.all_members:
+        uuid = m["uuid"]
+        joined = m.get("joined")
+        if joined:
+            try:
+                dt = datetime.datetime.fromisoformat(joined.replace("Z", "+00:00"))
+                dt = dt.replace(tzinfo=timezone.utc)
+                member_map[uuid] = dt
+            except Exception:
+                pass
+
+    # 1. Drain uncollected aspects from DB first
+    remaining = amount
+    recipients = []
+
+    for uuid, count in aspect_db.get_uncollected_aspects(db):
+        if remaining <= 0:
+            break
+
+        # Convert uuid to string for comparison
+        uuid_str = str(uuid)
+
+        join_date = member_map.get(uuid_str)
+        if not join_date or join_date > cutoff:
+            continue
+
+        take = min(remaining, count)
+        if take > 0:
+            recipients += [uuid_str] * take
+            remaining -= take
+            aspect_db.deduct_uncollected_aspects(db, uuid_str, take)
+
+    db.connection.commit()
+
+    # 2. Fill from rotation queue
+    if remaining > 0 and queue:
+        for i in range(remaining):
+            idx = (start + i) % len(queue)
+            recipients.append(queue[idx])
+
+    return queue, start, recipients, {m["uuid"]: m["name"] for m in guild.all_members}
+
+
+def _record_distribution(db, author_id: int, amount: int, queue, start, recipients, names) -> None:
+    if queue:
+        aspect_db.save_queue_state(db, queue, (start + len(recipients)) % len(queue))
+    distribution_list = [{"uuid": uuid, "ign": name} for uuid, name in zip(recipients, names)]
+    aspect_db.log_distribution(db, author_id, distribution_list, amount)
+
+
+def _uncollected_rows(db):
+    rows = aspect_db.get_uncollected_aspects(db)
+    return rows, _guild_names() if rows else {}
+
+
+def _rotation_state(db):
+    queue, marker = aspect_db.get_queue_state(db)
+    return queue, marker, _guild_names() if queue else {}
+
+
+def _edit_blacklist(db, discord_id: int, edit, *args):
+    """Apply edit to the member's linked UUID. None means they have no link."""
+    db.cursor.execute("SELECT uuid FROM discord_links WHERE discord_id = %s", (discord_id,))
+    row = db.cursor.fetchone()
+    return edit(db, str(row[0]), *args) if row else None
+
+
 class AspectDistribution(commands.Cog):
     aspects = SlashCommandGroup("aspects", "Manage aspect distribution", guild_ids=EXEC_GUILD_IDS)
     blacklist = aspects.create_subgroup("blacklist", "Manage aspect distribution blacklist")
 
     def __init__(self, client):
         self.client = client
+        # One distribution at a time: two at once would hand out the same aspects twice.
+        self._queue_lock = asyncio.Lock()
 
     def create_default_avatar(self, uuid: str) -> bytes:
         """Create a simple default avatar with a question mark."""
@@ -159,257 +253,134 @@ class AspectDistribution(commands.Cog):
             return
         await ctx.defer()
 
-        db = DB()
-        db.connect()
+        async with self._queue_lock:
+            queue, start, recipients, member_names = await asyncio.to_thread(_with_db, _pick_recipients, amount)
+            names = [member_names.get(u) or await resolve_name(u) for u in recipients]
+            avatars = await asyncio.gather(*(self.get_avatar(u) for u in recipients))
+            await asyncio.to_thread(
+                _with_db, _record_distribution, ctx.author.id, amount, queue, start, recipients, names
+            )
 
-        try:
-            # Rebuild queue and get current state
-            queue, start = aspect_db.rebuild_queue(db)
-            
-            # Get guild for member lookup
-            guild = Guild("The Aquarium")
-            cutoff = datetime.datetime.now(timezone.utc) - timedelta(days=0 if IS_TEST_PROFILE else 7)
-            
-            # Build member map for 7-day check
-            member_map = {}
-            for m in guild.all_members:
-                uuid = m["uuid"]
-                joined = m.get("joined")
-                if joined:
-                    try:
-                        dt = datetime.datetime.fromisoformat(joined.replace("Z", "+00:00"))
-                        dt = dt.replace(tzinfo=timezone.utc)
-                        member_map[uuid] = dt
-                    except Exception:
-                        pass
+        if not recipients:
+            await ctx.followup.send("No eligible members found to distribute aspects to.")
+            return
+        buf = await asyncio.to_thread(self._draw_distribution, recipients, avatars, names)
+        await ctx.followup.send(file=discord.File(buf, "distribution.png"))
 
-            # 1. Drain uncollected aspects from DB first
-            remaining = amount
-            recipients = []
-            
-            for uuid, count in aspect_db.get_uncollected_aspects(db):
-                if remaining <= 0:
-                    break
-                
-                # Convert uuid to string for comparison
-                uuid_str = str(uuid)
-                
-                join_date = member_map.get(uuid_str)
-                if not join_date or join_date > cutoff:
-                    continue
-                
-                take = min(remaining, count)
-                if take > 0:
-                    recipients += [uuid_str] * take
-                    remaining -= take
-                    aspect_db.deduct_uncollected_aspects(db, uuid_str, take)
-            
-            db.connection.commit()
-
-            # 2. Fill from rotation queue
-            if remaining > 0 and queue:
-                for i in range(remaining):
-                    idx = (start + i) % len(queue)
-                    recipients.append(queue[idx])
-
-            # 3. Build names list
-            names = []
-            for u in recipients:
-                member = next((m for m in guild.all_members if m["uuid"] == u), None)
-                if member:
-                    names.append(member["name"])
-                else:
-                    names.append(await resolve_name(u))
-
-            # 4. Fetch avatars
-            avatar_tasks = [self.get_avatar(u) for u in recipients]
-            avatar_results = await asyncio.gather(*avatar_tasks)
-            
-            avatars = []
-            for avatar_data, uuid in zip(avatar_results, recipients):
-                if avatar_data is None:
-                    avatars.append(self.create_default_avatar(uuid))
-                else:
-                    avatars.append(avatar_data)
-
-            # 5. Update marker
-            displayed = len(recipients)
-            if queue:
-                new_marker = (start + displayed) % len(queue)
-                aspect_db.save_queue_state(db, queue, new_marker)
-
-            # 6. Log distribution
-            distribution_list = []
-            for uuid, name in zip(recipients, names):
-                distribution_list.append({"uuid": uuid, "ign": name})
-            aspect_db.log_distribution(db, ctx.author.id, distribution_list, amount)
-
-            # 7. Render and send
-            if not recipients:
-                await ctx.followup.send("No eligible members found to distribute aspects to.")
-                return
-            buf = self.make_distribution_image(avatars, names)
-            await ctx.followup.send(file=discord.File(buf, "distribution.png"))
-
-        finally:
-            db.close()
+    def _draw_distribution(self, recipients, avatars, names):
+        avatars = [self.create_default_avatar(u) if a is None else a for u, a in zip(recipients, avatars)]
+        return self.make_distribution_image(avatars, names)
 
     @aspects.command(name="queue", description="Show queue of uncollected aspects")
     async def queue(self, ctx: discord.ApplicationContext):
         await ctx.defer()
 
-        db = DB()
-        db.connect()
-
-        try:
-            rows = aspect_db.get_uncollected_aspects(db)
-            
-            if not rows:
-                embed = discord.Embed(
-                    title="Aspect Queue",
-                    description="No uncollected aspects at the moment.",
-                    color=0x2F3136
-                )
-                return await ctx.followup.send(embed=embed)
-
-            guild = Guild("The Aquarium")
-            member_names = {m["uuid"]: m["name"] for m in guild.all_members}
-
-            # Only list current guild members. distribute() skips anyone not in
-            # the guild (their join date is absent from member_map), so showing
-            # departed members here would advertise aspects that can never be
-            # handed out. The DB rows are left untouched.
-            lines = []
-            total = 0
-            skipped = 0
-
-            for uuid, count in rows:
-                uuid_str = str(uuid)
-                name = member_names.get(uuid_str)
-                if name is None:
-                    skipped += 1
-                    continue
-                total += count
-                lines.append(f"{discord.utils.escape_markdown(name)}: {count}")
-
-            if skipped:
-                log(INFO, f"Hid {skipped} departed member(s) from aspect queue", context="aspects")
-
-            if not lines:
-                embed = discord.Embed(
-                    title="Aspect Queue",
-                    description="No uncollected aspects at the moment.",
-                    color=0x2F3136
-                )
-                return await ctx.followup.send(embed=embed)
-
-            description = "\n".join(lines) + f"\n\n**Total: {total}**"
+        rows, member_names = await asyncio.to_thread(_with_db, _uncollected_rows)
+        if not rows:
             embed = discord.Embed(
-                title="Raid Aspect Queue",
-                description=description,
+                title="Aspect Queue",
+                description="No uncollected aspects at the moment.",
                 color=0x2F3136
             )
-            await ctx.followup.send(embed=embed)
+            return await ctx.followup.send(embed=embed)
 
-        finally:
-            db.close()
+        # Only list current guild members. distribute() skips anyone not in
+        # the guild (their join date is absent from member_map), so showing
+        # departed members here would advertise aspects that can never be
+        # handed out. The DB rows are left untouched.
+        lines = []
+        total = 0
+        skipped = 0
+
+        for uuid, count in rows:
+            uuid_str = str(uuid)
+            name = member_names.get(uuid_str)
+            if name is None:
+                skipped += 1
+                continue
+            total += count
+            lines.append(f"{discord.utils.escape_markdown(name)}: {count}")
+
+        if skipped:
+            log(INFO, f"Hid {skipped} departed member(s) from aspect queue", context="aspects")
+
+        if not lines:
+            embed = discord.Embed(
+                title="Aspect Queue",
+                description="No uncollected aspects at the moment.",
+                color=0x2F3136
+            )
+            return await ctx.followup.send(embed=embed)
+
+        description = "\n".join(lines) + f"\n\n**Total: {total}**"
+        embed = discord.Embed(
+            title="Raid Aspect Queue",
+            description=description,
+            color=0x2F3136
+        )
+        await ctx.followup.send(embed=embed)
 
     @blacklist.command(name="add", description="Add someone to the aspect blacklist")
     async def blacklist_add(self, ctx, user: Option(discord.Member, "Member to blacklist")):
         if not await require_executive(ctx):
             return
         await ctx.defer()
-        
-        db = DB()
-        db.connect()
 
-        try:
-            db.cursor.execute("SELECT uuid FROM discord_links WHERE discord_id = %s", (user.id,))
-            row = db.cursor.fetchone()
-            
-            if not row:
-                return await ctx.followup.send("❌ That user has no linked game UUID.")
-            
-            uuid = str(row[0])
-            
-            if not aspect_db.add_to_blacklist(db, uuid, ctx.author.id):
-                return await ctx.followup.send("✅ Already blacklisted.")
-            
-            await ctx.followup.send(f"✅ Added **{discord.utils.escape_markdown(user.display_name)}** to the aspect blacklist.")
-
-        finally:
-            db.close()
+        added = await asyncio.to_thread(
+            _with_db, _edit_blacklist, user.id, aspect_db.add_to_blacklist, ctx.author.id
+        )
+        if added is None:
+            return await ctx.followup.send("❌ That user has no linked game UUID.")
+        if not added:
+            return await ctx.followup.send("✅ Already blacklisted.")
+        await ctx.followup.send(f"✅ Added **{discord.utils.escape_markdown(user.display_name)}** to the aspect blacklist.")
 
     @blacklist.command(name="remove", description="Remove someone from the aspect blacklist")
     async def blacklist_remove(self, ctx, user: Option(discord.Member, "Member to un-blacklist")):
         if not await require_executive(ctx):
             return
         await ctx.defer()
-        
-        db = DB()
-        db.connect()
 
-        try:
-            db.cursor.execute("SELECT uuid FROM discord_links WHERE discord_id = %s", (user.id,))
-            row = db.cursor.fetchone()
-            
-            if not row:
-                return await ctx.followup.send("❌ That user has no linked game UUID.")
-            
-            uuid = str(row[0])
-            
-            if not aspect_db.remove_from_blacklist(db, uuid):
-                return await ctx.followup.send("✅ User wasn't on the aspect blacklist.")
-            
-            await ctx.followup.send(f"✅ Removed **{discord.utils.escape_markdown(user.display_name)}** from the aspect blacklist.")
-
-        finally:
-            db.close()
+        removed = await asyncio.to_thread(_with_db, _edit_blacklist, user.id, aspect_db.remove_from_blacklist)
+        if removed is None:
+            return await ctx.followup.send("❌ That user has no linked game UUID.")
+        if not removed:
+            return await ctx.followup.send("✅ User wasn't on the aspect blacklist.")
+        await ctx.followup.send(f"✅ Removed **{discord.utils.escape_markdown(user.display_name)}** from the aspect blacklist.")
 
     @aspects.command(name="rotation", description="Show current rotation queue and marker position")
     async def rotation(self, ctx: discord.ApplicationContext):
         """Show the current rotation queue state."""
         await ctx.defer()
-        
-        db = DB()
-        db.connect()
-        
-        try:
-            queue, marker = aspect_db.get_queue_state(db)
-            
-            if not queue:
-                embed = discord.Embed(
-                    title="Rotation Queue",
-                    description="Queue is empty. Run `/aspects distribute` to rebuild.",
-                    color=0x2F3136
-                )
-                return await ctx.followup.send(embed=embed)
-            
-            guild = Guild("The Aquarium")
-            
-            # Show next 10 in rotation
-            lines = []
-            for i in range(min(10, len(queue))):
-                idx = (marker + i) % len(queue)
-                uuid = queue[idx]
-                member = next((m for m in guild.all_members if m["uuid"] == uuid), None)
-                name = member["name"] if member else uuid[:8]
-                prefix = "→ " if i == 0 else "  "
-                lines.append(f"{prefix}{i+1}. {discord.utils.escape_markdown(name)}")
-            
-            description = "\n".join(lines)
-            description += f"\n\n**Total in queue:** {len(queue)}"
-            description += f"\n**Current position:** {marker + 1}/{len(queue)}"
-            
+
+        queue, marker, member_names = await asyncio.to_thread(_with_db, _rotation_state)
+        if not queue:
             embed = discord.Embed(
-                title="Rotation Queue (Next 10)",
-                description=description,
+                title="Rotation Queue",
+                description="Queue is empty. Run `/aspects distribute` to rebuild.",
                 color=0x2F3136
             )
-            await ctx.followup.send(embed=embed)
-            
-        finally:
-            db.close()
+            return await ctx.followup.send(embed=embed)
+
+        # Show next 10 in rotation
+        lines = []
+        for i in range(min(10, len(queue))):
+            idx = (marker + i) % len(queue)
+            uuid = queue[idx]
+            name = member_names.get(uuid) or uuid[:8]
+            prefix = "→ " if i == 0 else "  "
+            lines.append(f"{prefix}{i+1}. {discord.utils.escape_markdown(name)}")
+
+        description = "\n".join(lines)
+        description += f"\n\n**Total in queue:** {len(queue)}"
+        description += f"\n**Current position:** {marker + 1}/{len(queue)}"
+
+        embed = discord.Embed(
+            title="Rotation Queue (Next 10)",
+            description=description,
+            color=0x2F3136
+        )
+        await ctx.followup.send(embed=embed)
 
     @aspects.command(name="rebuild", description="Force rebuild the rotation queue")
     async def rebuild(self, ctx: discord.ApplicationContext):
@@ -417,22 +388,16 @@ class AspectDistribution(commands.Cog):
         if not await require_executive(ctx):
             return
         await ctx.defer()
-        
-        db = DB()
-        db.connect()
-        
-        try:
-            queue, marker = aspect_db.rebuild_queue(db)
-            
-            embed = discord.Embed(
-                title="Queue Rebuilt",
-                description=f"✅ Rebuilt queue with **{len(queue)}** eligible members.\nMarker position: {marker + 1}",
-                color=0x00FF00
-            )
-            await ctx.followup.send(embed=embed)
-            
-        finally:
-            db.close()
+
+        async with self._queue_lock:
+            queue, marker = await asyncio.to_thread(_with_db, aspect_db.rebuild_queue)
+
+        embed = discord.Embed(
+            title="Queue Rebuilt",
+            description=f"✅ Rebuilt queue with **{len(queue)}** eligible members.\nMarker position: {marker + 1}",
+            color=0x00FF00
+        )
+        await ctx.followup.send(embed=embed)
 
     @commands.Cog.listener()
     async def on_ready(self):
