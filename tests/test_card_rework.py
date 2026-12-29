@@ -1,12 +1,16 @@
 
 import asyncio
+import json
 import os
 import random
 import sys
 import types
 import uuid
+from io import BytesIO
 
+import discord
 import pytest
+from discord.webhook.async_ import handle_message_parameters
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -920,6 +924,7 @@ async def test_a_stale_fusion_confirm_is_told_so(monkeypatch):
 @pytest.mark.asyncio
 async def test_fuse_command_upgrades_the_highest_eligible_stack_once(monkeypatch):
     selected = {}
+    receipt = discord.ui.DesignerView(discord.ui.TextDisplay("Fusion receipt"))
     monkeypatch.setattr(cardlib, "get_card",
                         lambda slug: card(slug, "normal"))
     monkeypatch.setattr(cardlib, "db_get_entry", lambda user_id, slug: {
@@ -930,7 +935,7 @@ async def test_fuse_command_upgrades_the_highest_eligible_stack_once(monkeypatch
 
     async def fuse(user_id, card_, from_star, expect=None):
         selected.update(from_star=from_star, expect=expect)
-        return "EMBED", "FILE"
+        return receipt, "FILE"
 
     sent = []
 
@@ -948,7 +953,7 @@ async def test_fuse_command_upgrades_the_highest_eligible_stack_once(monkeypatch
         cmd.Cards.__new__(cmd.Cards), ctx, "bob")
 
     assert selected == {"from_star": 3, "expect": {0: 4}}
-    assert sent == [{"embed": "EMBED", "file": "FILE"}]
+    assert sent == [{"view": receipt, "file": "FILE"}]
 
 
 @pytest.mark.asyncio
@@ -963,11 +968,47 @@ async def test_do_fuse_always_writes_one_upgrade_step(monkeypatch):
     monkeypatch.setattr(cmd, "card_file",
                         lambda *args: types.SimpleNamespace(filename="card.png"))
 
-    embed, file = await cmd._do_fuse(
-        USER, card("bob", "normal"), 3, {0: 4})
+    receipt, file = await cmd._do_fuse(
+        USER, {**card("bob", "normal"), "wiki_url": "https://example.com/bob"},
+        3, {0: 4})
 
-    assert embed is not None and file.filename == "card.png"
+    container, = receipt.to_components()
+    summary, gallery, footer = container["components"]
+    assert container["type"] == 17
+    assert container["accent_color"] == cardlib.TIER_COLORS["normal"]
+    assert summary["content"] == (
+        "**bob Max**\n**Max**\n-4 Plain\n-25 Pearls\n75 Pearls left\n"
+        "[Wiki](https://example.com/bob)")
+    assert gallery["type"] == 12
+    assert gallery["items"][0]["media"]["url"] == f"attachment://{file.filename}"
+    assert gallery["items"][0]["description"] == "bob Max"
+    assert footer["content"] == f"-# {cardlib.copies_for('normal', 4)} copies behind"
     assert written == {"from_star": 3, "steps": 1, "expect": {0: 4}}
+
+
+@pytest.mark.asyncio
+async def test_fuse_confirmation_replaces_the_legacy_embed_and_buttons(monkeypatch):
+    monkeypatch.setattr(cardlib, "db_fuse", lambda *args: {
+        "stars": 2, "spent": {0: 3, 1: 1}, "pearls": 75,
+    })
+    file = discord.File(BytesIO(b"card"), filename="card.png")
+    monkeypatch.setattr(cmd, "card_file", lambda *args: file)
+    view = cmd.FuseView(USER, card("bob", "normal"), 1, {0: 3, 1: 1})
+    click = Click([])
+
+    await view.confirm.callback(click)
+
+    edit, = click.edits
+    params = handle_message_parameters(**edit)
+    payload = json.loads(params.multipart[0]["value"])
+    assert payload["content"] is None and payload["embeds"] == []
+    assert payload["flags"] & (1 << 15)
+    assert [component["type"] for component in payload["components"]] == [17]
+    assert [attachment["filename"] for attachment in payload["attachments"]] == ["card.png"]
+
+    repeated = Click([])
+    assert not await view.interaction_check(repeated)
+    assert repeated.events == ["defer"]
 
 
 @pytest.mark.asyncio

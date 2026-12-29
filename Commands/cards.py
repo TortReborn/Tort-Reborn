@@ -1585,8 +1585,9 @@ async def _do_discard(user_id: int, card: dict, count: int):
     return embed, file, outputs
 
 
-async def _do_fuse(user_id: int, card: dict, from_star: int,
-                   expect: dict | None = None):
+async def _do_fuse(
+    user_id: int, card: dict, from_star: int, expect: dict | None = None,
+) -> tuple[discord.ui.DesignerView, discord.File] | tuple[discord.Embed | None, None]:
     feed, per_pearls = cardlib.fusion_cost(card["tier"])
     try:
         result = await asyncio.to_thread(cardlib.db_fuse, user_id, card["slug"],
@@ -1607,14 +1608,19 @@ async def _do_fuse(user_id: int, card: dict, from_star: int,
     if to_star >= ceiling:
         summary = f"**Max**\n{summary}"
     line = _wiki_line(card)
-    embed = discord.Embed(
-        title=f"{card['name']} {_level_label(card, to_star)}".strip(),
-        description=f"{summary}\n{line}" if line else summary,
-        color=cardlib.TIER_COLORS[card["tier"]])
-    embed.set_image(url=f"attachment://{file.filename}")
-    embed.set_footer(text=_credit(
-        card, f"{cardlib.copies_for(card['tier'], to_star)} copies behind"))
-    return embed, file
+    if line:
+        summary = f"{summary}\n{line}"
+    title = f"{card['name']} {_level_label(card, to_star)}".strip()
+    heading = discord.utils.escape_mentions(discord.utils.escape_markdown(title))
+    footer = _credit(card, f"{cardlib.copies_for(card['tier'], to_star)} copies behind")
+    container = discord.ui.Container(
+        discord.ui.TextDisplay(f"**{heading}**\n{summary}"),
+        discord.ui.MediaGallery(discord.MediaGalleryItem(
+            f"attachment://{file.filename}", description=title)),
+        discord.ui.TextDisplay(f"-# {footer}"),
+        colour=cardlib.TIER_COLORS[card["tier"]],
+    )
+    return discord.ui.DesignerView(container, timeout=None, store=False), file
 
 
 class FuseView(discord.ui.View):
@@ -1631,6 +1637,9 @@ class FuseView(discord.ui.View):
         if interaction.user.id != self.owner_id:
             await interaction.response.send_message(
                 embed=_notice("Not your fusion"), ephemeral=True)
+            return False
+        if self.done:
+            await interaction.response.defer()
             return False
         return True
 
@@ -1649,14 +1658,14 @@ class FuseView(discord.ui.View):
                       interaction: discord.Interaction):
         self.done = True
         await interaction.response.defer()
-        embed, file = await _do_fuse(self.owner_id, self.card, self.from_star,
-                                     self.spend)
-        if embed is None:
+        receipt, file = await _do_fuse(self.owner_id, self.card, self.from_star,
+                                       self.spend)
+        if isinstance(receipt, discord.ui.DesignerView):
             return await interaction.edit_original_response(
-                content=None, embed=_notice("Copies changed\nTry again"),
-                view=None)
+                content=None, embed=None, file=file, attachments=[], view=receipt)
         await interaction.edit_original_response(
-            content=None, embed=embed, file=file, attachments=[], view=None)
+            content=None, embed=receipt or _notice("Copies changed\nTry again"),
+            view=None)
 
     @discord.ui.button(label="Keep", style=discord.ButtonStyle.secondary)
     async def cancel(self, button: discord.ui.Button,
@@ -2489,13 +2498,15 @@ class Cards(commands.Cog):
                 view=view, wait=True)
             return
 
-        embed, file = await _do_fuse(ctx.author.id, match, from_star,
-                                     played["spent"])
-        if embed is None:
+        receipt, file = await _do_fuse(ctx.author.id, match, from_star,
+                                       played["spent"])
+        if isinstance(receipt, discord.ui.DesignerView):
+            return await ctx.followup.send(view=receipt, file=file)
+        if receipt is None:
             return await ctx.followup.send(
                 embed=_notice("Copies changed\nTry again"),
                 ephemeral=True)
-        await ctx.followup.send(embed=embed, file=file)
+        await ctx.followup.send(embed=receipt)
 
     @card.command(
         name="discard",
