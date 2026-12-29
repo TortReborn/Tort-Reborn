@@ -1,11 +1,25 @@
-"""Retire accepted guild applications whose ticket closed before the player joined.
+"""Retire applications whose ticket closed without an outcome.
 
 An accepted guild applicant has joined once a membership stint opened for
 their linked uuid (TAQ-76). If their ticket is closed while no such stint
 exists, they ghosted — the application would otherwise stay
 'accepted' forever and be counted as a pending join by the website
 (TAQ-77), eating an open guild slot that doesn't exist.
+
+An application closed before anyone decided on it expires after
+UNDECIDED_EXPIRY_HOURS, so a ticket closed by mistake can still be accepted.
 """
+
+UNDECIDED_EXPIRY_HOURS = 24
+
+FETCH_UNDECIDED_SQL = """\
+SELECT id, channel_id FROM applications
+ WHERE status = 'pending'
+   AND application_type IN ('guild', 'community')
+   AND closed_at + make_interval(hours => %s) < NOW()"""
+
+# Re-checks the status so a decision made since the fetch wins.
+EXPIRE_UNDECIDED_SQL = "UPDATE applications SET status = 'expired' WHERE id = %s AND status = 'pending'"
 
 # Guarded in SQL as well as in Python so a race with the roster sync can
 # never expire a player who did join.

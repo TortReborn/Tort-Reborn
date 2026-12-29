@@ -9,6 +9,7 @@ from Helpers.mentions import role_ping
 from Helpers.logger import log, INFO, ERROR
 from Helpers.database import DB
 from Helpers.functions import getPlayerDatav3, getPlayerUUID
+from Helpers.app_expiry import EXPIRE_UNDECIDED_SQL, FETCH_UNDECIDED_SQL, UNDECIDED_EXPIRY_HOURS
 from Helpers.guild_leave import (
     CLEAR_LEAVE_SQL,
     classify_pending_leave,
@@ -149,7 +150,8 @@ class CheckApps(commands.Cog):
 
     @tasks.loop(minutes=5)
     async def auto_close_web_apps(self):
-        """Auto-close denied apps after 24h and accepted apps when user has roles.
+        """Auto-close denied apps after 24h and accepted apps when user has roles,
+        and expire apps that were closed without a decision.
         Guild restriction: operates exclusively on TAQ_GUILD_ID (home guild)."""
         guild = self.client.get_guild(TAQ_GUILD_ID)
         if not guild:
@@ -189,6 +191,38 @@ class CheckApps(commands.Cog):
             except Exception as e:
                 log(ERROR, f"Error closing accepted community app {app_id}: {e}", context="check_apps")
 
+        await self._expire_undecided(closed_cat)
+
+    async def _expire_undecided(self, closed_cat):
+        for app_id, channel_id in await asyncio.to_thread(self._fetch_undecided):
+            # closed_at survives a move back out of Closed Applications, so check where the ticket is now.
+            channel = self.client.get_channel(channel_id)
+            if channel and channel.category != closed_cat:
+                continue
+            if await asyncio.to_thread(self._db_expire_undecided, app_id):
+                log(INFO, f"Expired app {app_id}: closed without a decision.", context="check_apps")
+
+    @staticmethod
+    def _fetch_undecided():
+        db = DB()
+        db.connect()
+        try:
+            db.cursor.execute(FETCH_UNDECIDED_SQL, (UNDECIDED_EXPIRY_HOURS,))
+            return db.cursor.fetchall()
+        finally:
+            db.close()
+
+    @staticmethod
+    def _db_expire_undecided(app_id):
+        db = DB()
+        db.connect()
+        try:
+            db.cursor.execute(EXPIRE_UNDECIDED_SQL, (app_id,))
+            expired = db.cursor.rowcount > 0
+            db.connection.commit()
+            return expired
+        finally:
+            db.close()
 
     async def _auto_close_channel(self, guild, closed_cat, channel_id, discord_id, message):
         """Move an app channel to the closed category (triggers on_guild_channel_update for rename + poll)."""
